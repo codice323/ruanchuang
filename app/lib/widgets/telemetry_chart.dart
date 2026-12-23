@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/mechanics_engine.dart';
+import '../theme/manim_theme.dart';
 
 class TelemetryMetric {
   final String label;
@@ -33,18 +34,20 @@ class TelemetryStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFF111827),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF1F2937)),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: const BoxDecoration(
+        color: ManimColors.surface,
+        border: Border(
+          top: BorderSide(color: ManimColors.line),
+          bottom: BorderSide(color: ManimColors.line),
+        ),
       ),
       child: Row(
         children: [
           Expanded(
             flex: 3,
             child: Wrap(
-              spacing: 12,
+              spacing: 14,
               runSpacing: 6,
               children: metrics.map((m) {
                 return Column(
@@ -52,18 +55,20 @@ class TelemetryStrip extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      m.label,
+                      m.label.toUpperCase(),
                       style: const TextStyle(
-                        color: Color(0xFF94A3B8),
-                        fontSize: 10,
+                        color: ManimColors.muted,
+                        fontSize: 9,
+                        letterSpacing: 1.1,
                       ),
                     ),
+                    const SizedBox(height: 1),
                     Text(
                       m.value,
                       style: TextStyle(
                         color: m.color,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
@@ -72,27 +77,33 @@ class TelemetryStrip extends StatelessWidget {
               }).toList(),
             ),
           ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 112,
+          const SizedBox(width: 10),
+          Container(
+            width: 116,
             height: 44,
+            decoration: BoxDecoration(
+              color: ManimColors.bg,
+              border: Border.all(color: ManimColors.line),
+              borderRadius: BorderRadius.circular(2),
+            ),
             child: Stack(
               children: [
                 CustomPaint(
-                  size: const Size(112, 44),
+                  size: const Size(116, 44),
                   painter: _SparklinePainter(
                     points: curvePoints,
                     color: curveColor,
                   ),
                 ),
                 Positioned(
-                  right: 2,
-                  top: 0,
+                  right: 5,
+                  top: 2,
                   child: Text(
                     curveLabel,
                     style: TextStyle(
-                      color: curveColor.withValues(alpha: 0.85),
-                      fontSize: 9,
+                      color: curveColor.withValues(alpha: 0.9),
+                      fontSize: 8.5,
+                      letterSpacing: 0.8,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -114,12 +125,6 @@ class _SparklinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bgRect = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      const Radius.circular(8),
-    );
-    canvas.drawRRect(bgRect, Paint()..color = const Color(0xFF0B1120));
-
     if (points.length < 2) return;
 
     double maxVal = 0.5;
@@ -154,8 +159,8 @@ class _SparklinePainter extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            color.withValues(alpha: 0.35),
-            color.withValues(alpha: 0.02),
+            color.withValues(alpha: 0.25),
+            color.withValues(alpha: 0.01),
           ],
         ).createShader(Offset.zero & size),
     );
@@ -165,7 +170,7 @@ class _SparklinePainter extends CustomPainter {
       Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
+        ..strokeWidth = 1.6
         ..strokeCap = StrokeCap.round,
     );
   }

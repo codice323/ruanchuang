@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:forge2d/forge2d.dart' show Vector2;
+import 'package:material_ui/material_ui.dart';
 
 import '../engine/mechanics_engine.dart';
+import '../models/physics_scene.dart';
+import '../theme/manim_theme.dart';
 
 class MechanicsCanvas extends StatelessWidget {
   final MechanicsEngine engine;
@@ -21,7 +23,7 @@ class MechanicsCanvas extends StatelessWidget {
     required this.onInteractionChanged,
   });
 
-  /// Compute world-to-screen transform so all 6 preset scenes fit comfortably.
+  /// Compute world-to-screen transform so all 5 mechanics presets fit comfortably.
   _ViewportTransform _computeTransform(Size size) {
     const worldSpanX = 10.6;
     const worldSpanY = 7.8;
@@ -114,38 +116,39 @@ class _MechanicsPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 1. Scientific dark-slate lab backdrop
-    final bgPaint = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF0B1120), Color(0xFF131D35)],
+    // 1. Math-To-Manim observatory radial spotlight stage backdrop
+    canvas.drawRect(Offset.zero & size, Paint()..color = ManimColors.bg);
+    final spotlight = Paint()
+      ..shader = const RadialGradient(
+        center: Alignment(0.0, 0.1),
+        radius: 0.78,
+        colors: [ManimColors.stageCenter, ManimColors.bg],
       ).createShader(Offset.zero & size);
-    canvas.drawRect(Offset.zero & size, bgPaint);
+    canvas.drawRect(Offset.zero & size, spotlight);
 
-    // 2. Coordinate grid (1 meter spacing)
+    // 2. Subtle hairline coordinate grid (1 meter spacing)
     _drawGrid(canvas, size);
 
     final bodies = engine.getBodySnapshots();
     final joints = engine.getJointSnapshots();
 
-    // 3. Motion trajectory trails
+    // 3. Motion trajectory trails (luminous teal ribbon)
     if (showTrails) {
       _drawTrails(canvas);
     }
 
-    // 4. Ropes / Strings / Joints (drawn underneath bodies for pulley & pendulum)
+    // 4. Ropes / Strings / Joints
     _drawJoints(canvas, joints);
 
-    // 5. Rigid bodies
+    // 5. Rigid bodies (Manim translucent fill + crisp stroke)
     for (final body in bodies) {
       _drawBody(canvas, body);
     }
 
-    // 6. Pivot pins (drawn on top of lever / pulley wheel)
+    // 6. Gold pivot pins
     _drawJointPins(canvas, joints);
 
-    // 7. Force & Velocity vectors
+    // 7. Force & Velocity vectors (Gold G, Violet F, Teal v)
     if (showVectors) {
       for (final body in bodies) {
         if (body.spec.bodyType == 'dynamic') {
@@ -154,7 +157,7 @@ class _MechanicsPainter extends CustomPainter {
       }
     }
 
-    // 8. Legend badge in top-right corner
+    // 8. Bottom-left editorial line-swatch legend (Math-To-Manim style)
     if (showVectors) {
       _drawVectorLegend(canvas, size);
     }
@@ -162,11 +165,11 @@ class _MechanicsPainter extends CustomPainter {
 
   void _drawGrid(Canvas canvas, Size size) {
     final minorPaint = Paint()
-      ..color = const Color(0xFF1E293B).withValues(alpha: 0.75)
-      ..strokeWidth = 1.0;
+      ..color = ManimColors.gridMinor.withValues(alpha: 0.9)
+      ..strokeWidth = 0.8;
     final axisPaint = Paint()
-      ..color = const Color(0xFF334155)
-      ..strokeWidth = 1.3;
+      ..color = ManimColors.gridAxis.withValues(alpha: 0.95)
+      ..strokeWidth = 1.1;
 
     final minWorldX = ((-transform.origin.dx) / transform.scale).floor();
     final maxWorldX = ((size.width - transform.origin.dx) / transform.scale).ceil();
@@ -190,21 +193,21 @@ class _MechanicsPainter extends CustomPainter {
       );
     }
 
-    // Subtle 1m scale bar in bottom-left
-    final barStart = Offset(14, size.height - 14);
-    final barEnd = Offset(14 + transform.scale, size.height - 14);
+    // Minimal 1 m scale ruler in bottom-right above drag hint
+    final barEnd = Offset(size.width - 14, size.height - 26);
+    final barStart = Offset(barEnd.dx - transform.scale, size.height - 26);
     final scalePaint = Paint()
-      ..color = const Color(0xFF94A3B8)
-      ..strokeWidth = 1.6;
+      ..color = ManimColors.muted.withValues(alpha: 0.7)
+      ..strokeWidth = 1.2;
     canvas.drawLine(barStart, barEnd, scalePaint);
-    canvas.drawLine(barStart + const Offset(0, -4), barStart + const Offset(0, 4), scalePaint);
-    canvas.drawLine(barEnd + const Offset(0, -4), barEnd + const Offset(0, 4), scalePaint);
+    canvas.drawLine(barStart + const Offset(0, -3), barStart + const Offset(0, 3), scalePaint);
+    canvas.drawLine(barEnd + const Offset(0, -3), barEnd + const Offset(0, 3), scalePaint);
     _drawText(
       canvas,
       '1 m',
-      Offset((barStart.dx + barEnd.dx) / 2, barStart.dy - 14),
-      color: const Color(0xFF94A3B8),
-      fontSize: 10,
+      Offset((barStart.dx + barEnd.dx) / 2, barStart.dy - 10),
+      color: ManimColors.muted,
+      fontSize: 9.5,
     );
   }
 
@@ -213,10 +216,10 @@ class _MechanicsPainter extends CustomPainter {
       final pts = entry.value;
       if (pts.length < 2) continue;
       for (var i = 1; i < pts.length; i++) {
-        final alpha = (i / pts.length) * 0.65;
+        final alpha = (i / pts.length) * 0.72;
         final paint = Paint()
-          ..color = const Color(0xFF38BDF8).withValues(alpha: alpha)
-          ..strokeWidth = 2.0
+          ..color = ManimColors.teal.withValues(alpha: alpha)
+          ..strokeWidth = 1.9
           ..strokeCap = StrokeCap.round;
         canvas.drawLine(
           transform.toScreen(pts[i - 1]),
@@ -229,8 +232,8 @@ class _MechanicsPainter extends CustomPainter {
 
   void _drawJoints(Canvas canvas, List<JointSnapshot> joints) {
     final ropePaint = Paint()
-      ..color = const Color(0xFFE2E8F0)
-      ..strokeWidth = 2.6
+      ..color = ManimColors.ink.withValues(alpha: 0.85)
+      ..strokeWidth = 2.0
       ..strokeCap = StrokeCap.round;
 
     for (final j in joints) {
@@ -256,34 +259,49 @@ class _MechanicsPainter extends CustomPainter {
   }
 
   void _drawJointPins(Canvas canvas, List<JointSnapshot> joints) {
-    final pinFill = Paint()..color = const Color(0xFFFACC15);
+    final pinFill = Paint()..color = ManimColors.gold;
     final pinBorder = Paint()
-      ..color = const Color(0xFF0F172A)
+      ..color = ManimColors.bg
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0;
+      ..strokeWidth = 1.8;
 
     for (final j in joints) {
       if (j.spec.type == 'revolute' || j.spec.type == 'distance') {
         final pt = transform.toScreen(j.anchorA);
-        canvas.drawCircle(pt, 5.5, pinFill);
-        canvas.drawCircle(pt, 5.5, pinBorder);
+        canvas.drawCircle(pt, 5.0, pinFill);
+        canvas.drawCircle(pt, 5.0, pinBorder);
       }
     }
   }
 
-  void _drawBody(Canvas canvas, BodySnapshot snap) {
-    final baseColor = _parseHexColor(snap.spec.color);
-    final isDragged = engine.draggedBodyId == snap.spec.id;
+  Color _harmonizeBodyColor(PhysicsBody spec) {
+    if (spec.bodyType == 'static') return const Color(0xFF4B627D);
+    final hex = spec.color.toUpperCase();
+    if (hex == '#3B82F6') return ManimColors.teal;
+    if (hex == '#EF4444') return ManimColors.coral;
+    if (hex == '#F59E0B') return ManimColors.gold;
+    if (hex == '#8B5CF6') return ManimColors.violet;
+    if (hex == '#10B981') return ManimColors.gold;
+    return _parseHexColor(spec.color);
+  }
 
+  void _drawBody(Canvas canvas, BodySnapshot snap) {
+    final accent = _harmonizeBodyColor(snap.spec);
+    final isDragged = engine.draggedBodyId == snap.spec.id;
+    final isStatic = snap.spec.bodyType == 'static';
+
+    // Manim signature aesthetic: luminous translucent fill + sharp colored border
     final fillPaint = Paint()
       ..color = isDragged
-          ? Color.lerp(baseColor, Colors.white, 0.25)!
-          : baseColor.withValues(alpha: snap.spec.bodyType == 'static' ? 0.85 : 0.94);
+          ? accent.withValues(alpha: 0.45)
+          : accent.withValues(alpha: isStatic ? 0.24 : 0.28);
 
     final borderPaint = Paint()
-      ..color = isDragged ? const Color(0xFF38BDF8) : Colors.white.withValues(alpha: 0.72)
+      ..color = isDragged
+          ? ManimColors.gold
+          : (isStatic ? ManimColors.muted.withValues(alpha: 0.72) : accent)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = isDragged ? 2.6 : 1.5;
+      ..strokeWidth = isDragged ? 2.4 : (isStatic ? 1.5 : 1.9);
 
     final center = transform.toScreen(snap.position);
 
@@ -292,25 +310,24 @@ class _MechanicsPainter extends CustomPainter {
       canvas.drawCircle(center, radiusPx, fillPaint);
       canvas.drawCircle(center, radiusPx, borderPaint);
 
-      // Draw rotation spoke or pulley groove
       if (snap.spec.id.contains('pulley')) {
         final groovePaint = Paint()
-          ..color = const Color(0xFFCBD5E1)
+          ..color = ManimColors.muted.withValues(alpha: 0.65)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0;
+          ..strokeWidth = 1.4;
         canvas.drawCircle(center, radiusPx * 0.65, groovePaint);
-        canvas.drawCircle(center, 4.0, Paint()..color = const Color(0xFFFACC15));
+        canvas.drawCircle(center, 3.8, Paint()..color = ManimColors.gold);
       } else {
         final spokeEnd = Offset(
-          center.dx + math.cos(-snap.angle) * radiusPx * 0.85,
-          center.dy + math.sin(-snap.angle) * radiusPx * 0.85,
+          center.dx + math.cos(-snap.angle) * radiusPx * 0.82,
+          center.dy + math.sin(-snap.angle) * radiusPx * 0.82,
         );
         canvas.drawLine(
           center,
           spokeEnd,
           Paint()
-            ..color = Colors.white.withValues(alpha: 0.55)
-            ..strokeWidth = 1.6,
+            ..color = accent.withValues(alpha: 0.8)
+            ..strokeWidth = 1.5,
         );
       }
     } else if (snap.worldVertices.isNotEmpty) {
@@ -344,8 +361,8 @@ class _MechanicsPainter extends CustomPainter {
       canvas,
       snap.spec.label,
       labelPos,
-      color: Colors.white,
-      fontSize: 11,
+      color: ManimColors.ink,
+      fontSize: 10.5,
       withBackdrop: true,
     );
   }
@@ -353,48 +370,48 @@ class _MechanicsPainter extends CustomPainter {
   void _drawVectors(Canvas canvas, BodySnapshot snap) {
     final origin = transform.toScreen(snap.position);
 
-    // 1. Gravity vector G = mg (amber-orange downward)
+    // 1. Gravity vector G = mg (warm gold downward)
     final gMag = snap.gravityForce.length;
     if (gMag > 0.1) {
-      final gLen = (18.0 + gMag * 1.15).clamp(22.0, 72.0);
+      final gLen = (18.0 + gMag * 1.15).clamp(22.0, 68.0);
       final gEnd = origin + Offset(0, gLen);
       _drawArrow(
         canvas,
         origin,
         gEnd,
-        const Color(0xFFF59E0B),
+        ManimColors.gold,
         'G=${gMag.toStringAsFixed(1)}N',
         labelOffset: const Offset(28, -4),
       );
     }
 
-    // 2. Velocity vector v (cyan)
+    // 2. Velocity vector v (luminous teal)
     final vMag = snap.velocity.length;
     if (vMag > 0.15) {
       final dir = Offset(snap.velocity.x, -snap.velocity.y) / vMag;
-      final vLen = (16.0 + vMag * 11.0).clamp(20.0, 80.0);
+      final vLen = (16.0 + vMag * 11.0).clamp(20.0, 76.0);
       final vEnd = origin + dir * vLen;
       _drawArrow(
         canvas,
         origin,
         vEnd,
-        const Color(0xFF38BDF8),
+        ManimColors.teal,
         'v=${vMag.toStringAsFixed(1)}m/s',
         labelOffset: const Offset(0, -14),
       );
     }
 
-    // 3. Net force vector F_net = ma (emerald)
+    // 3. Net force vector F_net = ma (Manim violet)
     final fMag = snap.netForce.length;
     if (fMag > 0.4) {
       final dir = Offset(snap.netForce.x, -snap.netForce.y) / fMag;
-      final fLen = (16.0 + fMag * 1.3).clamp(20.0, 74.0);
+      final fLen = (16.0 + fMag * 1.3).clamp(20.0, 70.0);
       final fEnd = origin + dir * fLen;
       _drawArrow(
         canvas,
         origin,
         fEnd,
-        const Color(0xFF34D399),
+        ManimColors.violet,
         'F=${fMag.toStringAsFixed(1)}N',
         labelOffset: const Offset(0, 14),
       );
@@ -411,14 +428,14 @@ class _MechanicsPainter extends CustomPainter {
   }) {
     final paint = Paint()
       ..color = color
-      ..strokeWidth = 2.4
+      ..strokeWidth = 2.0
       ..strokeCap = StrokeCap.round;
 
     canvas.drawLine(start, end, paint);
 
     final angle = math.atan2(end.dy - start.dy, end.dx - start.dx);
-    const headLen = 9.0;
-    const headAngle = 0.5;
+    const headLen = 8.5;
+    const headAngle = 0.48;
     final p1 = Offset(
       end.dx - headLen * math.cos(angle - headAngle),
       end.dy - headLen * math.sin(angle - headAngle),
@@ -439,41 +456,42 @@ class _MechanicsPainter extends CustomPainter {
       label,
       end + labelOffset,
       color: color,
-      fontSize: 10,
+      fontSize: 9.8,
       withBackdrop: true,
     );
   }
 
+  /// Math-To-Manim `.legend` style: minimal horizontal 14px line swatches at bottom-left.
   void _drawVectorLegend(Canvas canvas, Size size) {
     final items = [
-      ('G 重力', const Color(0xFFF59E0B)),
-      ('F 合力', const Color(0xFF34D399)),
-      ('v 速度', const Color(0xFF38BDF8)),
+      ('重力 G', ManimColors.gold),
+      ('合力 F', ManimColors.violet),
+      ('速度 v', ManimColors.teal),
     ];
-    double x = size.width - 12;
-    const y = 14.0;
-    for (final item in items.reversed) {
+    double x = 14.0;
+    final y = size.height - 14.0;
+    for (final item in items) {
+      canvas.drawLine(
+        Offset(x, y),
+        Offset(x + 12, y),
+        Paint()
+          ..color = item.$2
+          ..strokeWidth = 2.0,
+      );
       final tp = TextPainter(
         text: TextSpan(
           text: item.$1,
           style: TextStyle(
             color: item.$2,
             fontSize: 10,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
+            letterSpacing: 0.4,
           ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      final rect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(x - tp.width - 12, y - 4, tp.width + 10, tp.height + 6),
-        const Radius.circular(6),
-      );
-      canvas.drawRRect(
-        rect,
-        Paint()..color = const Color(0xFF0F172A).withValues(alpha: 0.78),
-      );
-      tp.paint(canvas, Offset(x - tp.width - 7, y - 1));
-      x -= tp.width + 18;
+      tp.paint(canvas, Offset(x + 16, y - tp.height / 2));
+      x += tp.width + 28;
     }
   }
 
@@ -482,7 +500,7 @@ class _MechanicsPainter extends CustomPainter {
     String text,
     Offset center, {
     required Color color,
-    double fontSize = 11,
+    double fontSize = 10.5,
     bool withBackdrop = false,
   }) {
     final tp = TextPainter(
@@ -491,7 +509,7 @@ class _MechanicsPainter extends CustomPainter {
         style: TextStyle(
           color: color,
           fontSize: fontSize,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w500,
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -501,16 +519,16 @@ class _MechanicsPainter extends CustomPainter {
     if (withBackdrop) {
       final bgRect = RRect.fromRectAndRadius(
         Rect.fromLTWH(
-          topLeft.dx - 4,
+          topLeft.dx - 5,
           topLeft.dy - 2,
-          tp.width + 8,
+          tp.width + 10,
           tp.height + 4,
         ),
-        const Radius.circular(4),
+        const Radius.circular(2),
       );
       canvas.drawRRect(
         bgRect,
-        Paint()..color = const Color(0xFF0F172A).withValues(alpha: 0.7),
+        Paint()..color = ManimColors.bg.withValues(alpha: 0.78),
       );
     }
     tp.paint(canvas, topLeft);
@@ -524,7 +542,7 @@ class _MechanicsPainter extends CustomPainter {
     if (clean.length == 8) {
       return Color(int.parse(clean, radix: 16));
     }
-    return const Color(0xFF3B82F6);
+    return ManimColors.teal;
   }
 
   @override

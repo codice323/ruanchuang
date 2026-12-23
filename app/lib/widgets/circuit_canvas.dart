@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/circuit_engine.dart';
+import '../theme/manim_theme.dart';
 
 class CircuitCanvas extends StatelessWidget {
   final CircuitEngine engine;
@@ -38,8 +39,8 @@ class CircuitCanvas extends StatelessWidget {
 
     final spanX = math.max(60.0, maxX - minX);
     final spanY = math.max(60.0, maxY - minY);
-    final padX = 76.0;
-    final padY = 64.0;
+    const padX = 76.0;
+    const padY = 64.0;
     final scale = math.min(
       (size.width - padX * 2) / spanX,
       (size.height - padY * 2) / spanY,
@@ -116,24 +117,24 @@ class _CircuitPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Dark electronics lab background
-    final bg = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF0A1220), Color(0xFF102033)],
+    // Math-To-Manim radial spotlight stage backdrop
+    canvas.drawRect(Offset.zero & size, Paint()..color = ManimColors.bg);
+    final spotlight = Paint()
+      ..shader = const RadialGradient(
+        center: Alignment(0.0, 0.05),
+        radius: 0.78,
+        colors: [ManimColors.stageCenter, ManimColors.bg],
       ).createShader(Offset.zero & size);
-    canvas.drawRect(Offset.zero & size, bg);
+    canvas.drawRect(Offset.zero & size, spotlight);
 
-    // Subtle breadboard dots
-    final dotPaint = Paint()..color = const Color(0xFF1E3A5F).withValues(alpha: 0.45);
-    for (double x = 20; x < size.width; x += 24) {
-      for (double y = 20; y < size.height; y += 24) {
-        canvas.drawCircle(Offset(x, y), 1.2, dotPaint);
+    // Subtle breadboard coordinate dots
+    final dotPaint = Paint()..color = ManimColors.line.withValues(alpha: 0.65);
+    for (double x = 22; x < size.width; x += 24) {
+      for (double y = 22; y < size.height; y += 24) {
+        canvas.drawCircle(Offset(x, y), 1.0, dotPaint);
       }
     }
 
-    // Draw each circuit element
     for (final e in engine.elements) {
       final p1 = transform.toScreen(e.x1, e.y1);
       final p2 = transform.toScreen(e.x2, e.y2);
@@ -152,46 +153,46 @@ class _CircuitPainter extends CustomPainter {
           break;
       }
 
-      // Draw animated current particles if current is flowing
       if (e.currentA.abs() > 1e-4) {
         _drawCurrentDots(canvas, p1, p2, e.currentA);
       }
     }
 
-    // Draw terminal solder joints
-    final jointFill = Paint()..color = const Color(0xFF38BDF8);
+    // Crisp terminal nodes
+    final jointFill = Paint()..color = ManimColors.teal;
     final jointRing = Paint()
-      ..color = const Color(0xFF0F172A)
+      ..color = ManimColors.bg
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0;
+      ..strokeWidth = 1.8;
     for (final e in engine.elements) {
       for (final p in [
         transform.toScreen(e.x1, e.y1),
         transform.toScreen(e.x2, e.y2),
       ]) {
-        canvas.drawCircle(p, 4.5, jointFill);
-        canvas.drawCircle(p, 4.5, jointRing);
+        canvas.drawCircle(p, 4.0, jointFill);
+        canvas.drawCircle(p, 4.0, jointRing);
       }
     }
 
-    // Interactive hint badge
+    // Bottom hint matching editorial style
     final switches = engine.switches;
     final hintText = switches.isNotEmpty
-        ? '点击开关 ${switches.map((s) => s.id).join(" / ")} 切换闭合/断开'
-        : '拖动下方滑块调节电源电压与电阻阻值';
+        ? 'TAP SWITCH ${switches.map((s) => s.id).join(" / ")} · 点击开关通断电路'
+        : 'USE SLIDERS BELOW TO ADJUST CIRCUIT';
     _drawBadge(
       canvas,
       hintText,
-      Offset(size.width / 2, size.height - 16),
-      const Color(0xFF94A3B8),
+      Offset(size.width / 2, size.height - 15),
+      ManimColors.muted,
+      fontSize: 9.5,
     );
   }
 
   void _drawWire(Canvas canvas, Offset p1, Offset p2, CircuitElement e) {
     final active = e.currentA.abs() > 1e-4;
     final paint = Paint()
-      ..color = active ? const Color(0xFF22C55E) : const Color(0xFF64748B)
-      ..strokeWidth = active ? 3.2 : 2.6
+      ..color = active ? ManimColors.teal : ManimColors.line
+      ..strokeWidth = active ? 2.6 : 2.0
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(p1, p2, paint);
   }
@@ -205,10 +206,10 @@ class _CircuitPainter extends CustomPainter {
     final perp = Offset(-u.dy, u.dx);
 
     final wirePaint = Paint()
-      ..color = const Color(0xFF94A3B8)
-      ..strokeWidth = 2.8;
+      ..color = ManimColors.muted
+      ..strokeWidth = 2.2;
 
-    final gap = 12.0;
+    const gap = 12.0;
     canvas.drawLine(p1, mid - u * gap, wirePaint);
     canvas.drawLine(mid + u * gap, p2, wirePaint);
 
@@ -217,8 +218,8 @@ class _CircuitPainter extends CustomPainter {
       mid - u * gap - perp * 11,
       mid - u * gap + perp * 11,
       Paint()
-        ..color = const Color(0xFF60A5FA)
-        ..strokeWidth = 4.2
+        ..color = ManimColors.violet
+        ..strokeWidth = 3.8
         ..strokeCap = StrokeCap.round,
     );
 
@@ -227,16 +228,16 @@ class _CircuitPainter extends CustomPainter {
       mid + u * gap - perp * 20,
       mid + u * gap + perp * 20,
       Paint()
-        ..color = const Color(0xFFEF4444)
-        ..strokeWidth = 3.2
+        ..color = ManimColors.gold
+        ..strokeWidth = 2.6
         ..strokeCap = StrokeCap.round,
     );
 
     _drawBadge(
       canvas,
       '${e.id} ${e.value.toStringAsFixed(1)}V',
-      mid - perp * 42,
-      const Color(0xFFFCA5A5),
+      mid - perp * 44,
+      ManimColors.gold,
     );
   }
 
@@ -251,31 +252,30 @@ class _CircuitPainter extends CustomPainter {
     final leadStart2 = p2 - u * (len * 0.28);
 
     final wirePaint = Paint()
-      ..color = e.isClosed ? const Color(0xFF22C55E) : const Color(0xFF94A3B8)
-      ..strokeWidth = 2.8;
+      ..color = e.isClosed ? ManimColors.teal : ManimColors.muted
+      ..strokeWidth = 2.4;
     canvas.drawLine(p1, leadEnd1, wirePaint);
     canvas.drawLine(leadStart2, p2, wirePaint);
 
-    // Switch arm
     final armEnd = e.isClosed ? leadStart2 : (leadStart2 - perp * 22);
     canvas.drawLine(
       leadEnd1,
       armEnd,
       Paint()
-        ..color = e.isClosed ? const Color(0xFF4ADE80) : const Color(0xFFFBBF24)
-        ..strokeWidth = 3.6
+        ..color = e.isClosed ? ManimColors.teal : ManimColors.gold
+        ..strokeWidth = 3.0
         ..strokeCap = StrokeCap.round,
     );
 
-    canvas.drawCircle(leadEnd1, 4, Paint()..color = Colors.white);
-    canvas.drawCircle(leadStart2, 4, Paint()..color = Colors.white);
+    canvas.drawCircle(leadEnd1, 3.6, Paint()..color = ManimColors.ink);
+    canvas.drawCircle(leadStart2, 3.6, Paint()..color = ManimColors.ink);
 
     final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
     _drawBadge(
       canvas,
       '${e.id} ${e.isClosed ? "闭合" : "断开"}',
       mid - perp * 28,
-      e.isClosed ? const Color(0xFF4ADE80) : const Color(0xFFFBBF24),
+      e.isClosed ? ManimColors.teal : ManimColors.gold,
     );
   }
 
@@ -292,31 +292,30 @@ class _CircuitPainter extends CustomPainter {
     final endBody = mid + u * bodyHalf;
 
     final wirePaint = Paint()
-      ..color = e.currentA.abs() > 1e-4
-          ? const Color(0xFF22C55E)
-          : const Color(0xFF94A3B8)
-      ..strokeWidth = 2.8;
+      ..color = e.currentA.abs() > 1e-4 ? ManimColors.teal : ManimColors.line
+      ..strokeWidth = 2.4;
     canvas.drawLine(p1, startBody, wirePaint);
     canvas.drawLine(endBody, p2, wirePaint);
 
-    // IEC rectangle resistor body
     final bodyPath = Path()
-      ..moveTo(startBody.dx - perp.dx * 11, startBody.dy - perp.dy * 11)
-      ..lineTo(endBody.dx - perp.dx * 11, endBody.dy - perp.dy * 11)
-      ..lineTo(endBody.dx + perp.dx * 11, endBody.dy + perp.dy * 11)
-      ..lineTo(startBody.dx + perp.dx * 11, startBody.dy + perp.dy * 11)
+      ..moveTo(startBody.dx - perp.dx * 10, startBody.dy - perp.dy * 10)
+      ..lineTo(endBody.dx - perp.dx * 10, endBody.dy - perp.dy * 10)
+      ..lineTo(endBody.dx + perp.dx * 10, endBody.dy + perp.dy * 10)
+      ..lineTo(startBody.dx + perp.dx * 10, startBody.dy + perp.dy * 10)
       ..close();
 
-    canvas.drawPath(bodyPath, Paint()..color = const Color(0xFF1E293B));
+    canvas.drawPath(
+      bodyPath,
+      Paint()..color = ManimColors.violet.withValues(alpha: 0.2),
+    );
     canvas.drawPath(
       bodyPath,
       Paint()
-        ..color = const Color(0xFFF59E0B)
+        ..color = ManimColors.violet
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.4,
+        ..strokeWidth = 1.9,
     );
 
-    // Label resistor Ohms + live voltage drop
     final isHorizontal = (p2.dx - p1.dx).abs() > (p2.dy - p1.dy).abs();
     final labelOffset = isHorizontal ? const Offset(0, -28) : const Offset(48, 0);
     final vDrop = e.voltageDropV.abs().toStringAsFixed(1);
@@ -324,7 +323,7 @@ class _CircuitPainter extends CustomPainter {
       canvas,
       '${e.id} ${e.value.toStringAsFixed(0)}Ω (${vDrop}V)',
       mid + labelOffset,
-      const Color(0xFFFDE68A),
+      ManimColors.gold,
     );
   }
 
@@ -334,26 +333,31 @@ class _CircuitPainter extends CustomPainter {
     final dist = (end - start).distance;
     final count = math.max(2, (dist / 36).round());
 
-    final glowPaint = Paint()
-      ..color = const Color(0xFFFACC15).withValues(alpha: 0.35);
-    final corePaint = Paint()..color = const Color(0xFFFEF08A);
+    final glowPaint = Paint()..color = ManimColors.gold.withValues(alpha: 0.32);
+    final corePaint = Paint()..color = ManimColors.gold;
 
     for (var i = 0; i < count; i++) {
       final t = (i / count + engine.electronPhase) % 1.0;
       final pt = Offset.lerp(start, end, t)!;
-      canvas.drawCircle(pt, 5.5, glowPaint);
-      canvas.drawCircle(pt, 2.8, corePaint);
+      canvas.drawCircle(pt, 5.2, glowPaint);
+      canvas.drawCircle(pt, 2.4, corePaint);
     }
   }
 
-  void _drawBadge(Canvas canvas, String text, Offset center, Color color) {
+  void _drawBadge(
+    Canvas canvas,
+    String text,
+    Offset center,
+    Color color, {
+    double fontSize = 10.5,
+  }) {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
         style: TextStyle(
           color: color,
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w500,
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -361,12 +365,12 @@ class _CircuitPainter extends CustomPainter {
 
     final topLeft = Offset(center.dx - tp.width / 2, center.dy - tp.height / 2);
     final rect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(topLeft.dx - 6, topLeft.dy - 2, tp.width + 12, tp.height + 4),
-      const Radius.circular(6),
+      Rect.fromLTWH(topLeft.dx - 5, topLeft.dy - 2, tp.width + 10, tp.height + 4),
+      const Radius.circular(2),
     );
     canvas.drawRRect(
       rect,
-      Paint()..color = const Color(0xFF0F172A).withValues(alpha: 0.84),
+      Paint()..color = ManimColors.bg.withValues(alpha: 0.82),
     );
     tp.paint(canvas, topLeft);
   }
