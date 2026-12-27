@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data/preset_scenes.dart';
 import '../engine/circuit_engine.dart';
 import '../engine/mechanics_engine.dart';
+import '../models/app_settings.dart';
 import '../models/physics_scene.dart';
 import '../services/api_service.dart';
 import '../theme/manim_theme.dart';
@@ -15,14 +16,17 @@ import '../widgets/snap_problem_sheet.dart';
 import '../widgets/telemetry_chart.dart';
 
 class LabScreen extends StatefulWidget {
-  const LabScreen({super.key});
+  /// Optional scene to load on open (e.g. the result of the snap flow).
+  final PhysicsSceneDSL? initialScene;
+
+  const LabScreen({super.key, this.initialScene});
 
   @override
   State<LabScreen> createState() => _LabScreenState();
 }
 
 class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMixin {
-  final PhysSnapApiService _api = PhysSnapApiService();
+  final PhysSnapApiService _api = PhysSnapApiService(baseUrl: AppSettings.backendUrl);
   late List<PhysicsSceneDSL> _presets;
   late PhysicsSceneDSL _activeScene;
   late MechanicsEngine _mechanicsEngine;
@@ -56,7 +60,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
   void initState() {
     super.initState();
     _presets = buildDefaultPresetScenes();
-    _activeScene = _presets.first;
+    _activeScene = widget.initialScene ?? _presets.first;
     _mechanicsEngine = MechanicsEngine(_activeScene);
     _circuitEngine = CircuitEngine(null);
 
@@ -281,6 +285,8 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
     controller.dispose();
     if (updated != null && updated.isNotEmpty) {
       _api.baseUrl = updated;
+      AppSettings.backendUrl = updated;
+      await AppSettings.persist();
       await _syncWithBackend();
     }
   }

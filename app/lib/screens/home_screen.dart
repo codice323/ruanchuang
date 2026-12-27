@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/app_settings.dart';
+import '../models/physics_scene.dart';
 import '../services/api_service.dart';
 import '../theme/manim_theme.dart';
+import '../widgets/snap_problem_sheet.dart';
 import 'lab_screen.dart';
 
 /// Launch screen: two feature entries + global settings.
@@ -55,41 +57,24 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openSnapTeaser() {
-    showModalBottomSheet<void>(
+  Future<void> _openSnapFlow() async {
+    final result = await showModalBottomSheet<PhysicsSceneDSL>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: ManimColors.bg,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-      builder: (_) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 22, 20, 26),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '拍题 · 功能规划中',
-                style: TextStyle(
-                  fontFamily: 'serif',
-                  fontSize: 18,
-                  fontWeight: FontWeight.w500,
-                  color: ManimColors.ink,
-                ),
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                '拍照识别题目并生成交互仿真的完整流程将在正式版本中提供。\n原型阶段建议先体验「仿真场景」。',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: ManimColors.muted,
-                  height: 1.65,
-                ),
-              ),
-            ],
-          ),
-        ),
+      builder: (_) => SnapProblemSheet(
+        apiService: PhysSnapApiService(baseUrl: AppSettings.backendUrl),
+        initialCategory: 'inclined_plane',
       ),
     );
+    if (result != null && mounted) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LabScreen(initialScene: result),
+        ),
+      );
+    }
   }
 
   void _openLab() {
@@ -135,7 +120,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 description: '拍照识别题目，自动生成解答',
                 icon: Icons.camera_alt_outlined,
                 accent: ManimColors.gold,
-                onTap: _openSnapTeaser,
+                onTap: _openSnapFlow,
               ),
             ),
             const SizedBox(height: 10),

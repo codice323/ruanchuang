@@ -43,19 +43,36 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('拍题 entry opens placeholder sheet', (tester) async {
+  testWidgets('拍题 entry opens full snap flow and lands on LabScreen',
+      (tester) async {
     AppSettings.reset();
     await tester.pumpWidget(_wrapHome());
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('拍题'));
     await tester.pumpAndSettle();
-    expect(find.text('拍题 · 功能规划中'), findsOneWidget);
-
-    // Tap the barrier to dismiss, then confirm the sheet is gone.
-    await tester.tapAt(const Offset(10, 10));
-    await tester.pumpAndSettle();
+    // The real SnapProblemSheet replaced the prototype placeholder.
+    expect(find.text('拍题物理建模'), findsOneWidget);
     expect(find.text('拍题 · 功能规划中'), findsNothing);
+
+    await tester.ensureVisible(
+        find.text('生成可交互物理仿真'));
+    await tester.pumpAndSettle();
+    // Pulley hint -> offline fallback resolves the pulley preset
+    // (test-network returns 400), which must become LabScreen's initial scene.
+    await tester.enterText(
+      find.widgetWithText(
+          TextField, '题目文字描述 / 补充条件（可选）'),
+      '轻质绳跨过定滑轮，两端分别挂 2kg 和 3kg 的物块',
+    );
+    await tester.tap(find.text('生成可交互物理仿真'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('定滑轮双物块连接体实验'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
   });
 
   testWidgets('仿真场景 entry navigates to LabScreen', (tester) async {
