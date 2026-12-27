@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../data/preset_scenes.dart';
+import '../models/app_settings.dart';
 import '../models/physics_scene.dart';
 
 class PhysSnapApiService {
@@ -12,6 +13,7 @@ class PhysSnapApiService {
   /// `http://127.0.0.1:8000` on macOS / Web / iOS Simulator.
   /// On a real Android phone over Wi-Fi, change in Settings to `http://<Mac-LAN-IP>:8000`.
   String baseUrl;
+  final http.Client _client;
 
   static String defaultBaseUrl() {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
@@ -20,7 +22,21 @@ class PhysSnapApiService {
     return 'http://127.0.0.1:8000';
   }
 
-  PhysSnapApiService({String? baseUrl}) : baseUrl = baseUrl ?? defaultBaseUrl();
+  PhysSnapApiService({String? baseUrl, http.Client? client})
+      : baseUrl = baseUrl ?? defaultBaseUrl(),
+        _client = client ?? http.Client();
+
+  /// Per-request model overrides from global settings; empty when no API key
+  /// is configured (the backend then falls back to its own env config).
+  Map<String, String> _modelOverrideFields() {
+    if (AppSettings.modelApiKey.trim().isEmpty) return const {};
+    final fields = <String, String>{'model_api_key': AppSettings.modelApiKey.trim()};
+    final base = AppSettings.modelApiBaseUrl.trim();
+    final name = AppSettings.modelName.trim();
+    if (base.isNotEmpty) fields['model_base_url'] = base;
+    if (name.isNotEmpty) fields['model_name'] = name;
+    return fields;
+  }
 
   Uri _uri(String path) {
     final cleaned = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
@@ -29,7 +45,7 @@ class PhysSnapApiService {
 
   Future<bool> checkHealth() async {
     try {
-      final resp = await http
+      final resp = await _client
           .get(_uri('/health'))
           .timeout(const Duration(seconds: 3));
       return resp.statusCode == 200;
@@ -40,7 +56,7 @@ class PhysSnapApiService {
 
   Future<List<PhysicsSceneDSL>> fetchPresets() async {
     try {
-      final resp = await http
+      final resp = await _client
           .get(_uri('/api/v1/presets'))
           .timeout(const Duration(seconds: 5));
       if (resp.statusCode == 200) {
@@ -66,7 +82,8 @@ class PhysSnapApiService {
     try {
       final request = http.MultipartRequest('POST', _uri('/api/v1/analyze'))
         ..fields['hint_text'] = hintText
-        ..fields['fallback_category'] = fallbackCategory;
+        ..fields['fallback_category'] = fallbackCategory
+        ..fields.addAll(_modelOverrideFields());
 
       if (imageBytes != null && imageBytes.isNotEmpty) {
         final name = fileName ?? 'problem.jpg';
@@ -80,7 +97,7 @@ class PhysSnapApiService {
         );
       }
 
-      final streamed = await request.send().timeout(const Duration(seconds: 45));
+      final streamed = await _client.send(request).timeout(const Duration(seconds: 45));
       final body = await streamed.stream.bytesToString();
       if (streamed.statusCode == 200) {
         final jsonMap = jsonDecode(body) as Map<String, dynamic>;
@@ -110,15 +127,17 @@ class PhysSnapApiService {
     required Map<String, dynamic> telemetry,
   }) async {
     try {
-      final resp = await http
+      final body = <String, dynamic>{
+        'scene': scene.toJson(),
+        'changed_param': changedParam,
+        'telemetry': telemetry,
+      };
+      body.addAll(_modelOverrideFields());
+      final resp = await _client
           .post(
             _uri('/api/v1/explain'),
             headers: {'Content-Type': 'application/json; charset=utf-8'},
-            body: jsonEncode({
-              'scene': scene.toJson(),
-              'changed_param': changedParam,
-              'telemetry': telemetry,
-            }),
+            body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
