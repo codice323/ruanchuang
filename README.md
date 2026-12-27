@@ -14,6 +14,8 @@
 5. **单摆运动（Pendulum）**
 6. **电路连接（Circuit）**
 
+应用启动后首先进入**首页**，提供「拍题」（拍照/文字输入 → 后端 `/api/v1/analyze` 识题建模 → 自动载入对应交互仿真）与「仿真场景」（直接进入实验室）双入口，并内置持久化的**全局设置**（FastAPI 后端地址、模型 API 接口地址/密钥/模型名称）。
+
 ---
 
 ## 2. 目录结构
@@ -38,6 +40,7 @@
 - **云端/本地后端（FastAPI）**：
   - **拍题建模（重任务）**：阿里云百炼 `qwen3-vl-plus` + JSON Schema 报错自愈重试环 + 多层几何/物理合法性校验器；
   - **实时讲解（轻任务）**：阿里云百炼 `qwen-flash` + 解析公式理论值注入 + 端侧遥测联动；
+  - **请求级模型配置覆盖**：App 全局设置中的模型配置会随 `/api/v1/analyze`（表单字段）与 `/api/v1/explain`（JSON 字段）以 `model_base_url` / `model_api_key` / `model_name` 下发；任一字段非空即覆盖后端环境变量，留空则自动回落 `.env` 配置；
   - **离线降级**：未配置 `VLM_API_KEY` 或网络异常时自动平滑降级为内置 6 大经典实验与公式讲解，确保 100% 可演示。
 
 ---
@@ -67,14 +70,15 @@ pytest tests/ -v
 ```
 
 启动后访问 `http://127.0.0.1:8000/docs` 可直接测试接口，访问 `http://127.0.0.1:8000/health` 可查看当前模型分流与在线状态。
-- **Android 模拟器**自动连接本机后端：`http://10.0.2.2:8000`
-- **Android 真机**（与电脑同一 Wi-Fi）：在 App 右上角云朵设置中填入 `http://<电脑局域网IP>:8000`
+- **Android 模拟器**默认连接本机后端：`http://10.0.2.2:8000`（无需修改）
+- **Android 真机**（与电脑同一 Wi-Fi）：在 App 首页「全局设置 → FastAPI 后端地址」中填入 `http://<电脑局域网IP>:8000` 并点击「保存设置」；进入仿真场景后也可点击右上角云朵图标修改
+- 首页「全局设置」还支持填写模型接口地址、API Key 与模型名称（保存后持久化，并随拍题/讲解请求下发给后端生效；留空则使用后端环境变量配置）
 
 ---
 
 ## 5. 运行 Flutter Android 客户端
 
-环境要求：Dart SDK `^3.14.0`（对应 Flutter `3.50+`），Android SDK。
+环境要求：Dart SDK `^3.14.0`（对应 Flutter `3.50+`），Android SDK 与一台可用的 Android 模拟器或真机。
 
 ```bash
 cd app
@@ -89,3 +93,33 @@ flutter run
 # 构建 Android Debug APK
 flutter build apk --debug
 ```
+
+### 5.1 从零启动完整流程（模拟器示例）
+
+```bash
+# 1) 启动后端（见第 4 节，保持终端窗口运行）
+cd backend
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+# 2) 启动 Android 模拟器（AVD 名称可用 `emulator -list-avds` 查看）
+emulator -avd physsnap_x64 -no-snapshot-load -no-audio -gpu swiftshader_indirect
+
+# 3) 确认设备已在线（出现 emulator-5554 即成功）
+adb devices
+
+# 4) 构建并安装 App
+cd app
+flutter build apk --debug
+adb install -r build/app/outputs/flutter-apk/app-debug.apk
+
+# 5) 启动 App（也可在模拟器桌面点击 PhysSnap 图标）
+adb shell am start -n com.physsnap.physsnap/.MainActivity
+```
+
+启动后首先进入**首页**：
+- **01 拍题**：拍照/输入题目文字 → 后端识题建模 → 自动进入仿真实验页；
+- **02 仿真场景**：直接进入实验页，选择六大预置物理场景（斜面、滑轮、杠杆、碰撞、单摆、电路）；
+- **全局设置**：FastAPI 后端地址与模型 API 配置，保存后持久化。
+
+> Windows PowerShell 下如需用 `venv`：将第 4 节的 `source .venv/bin/activate` 替换为 `.venv\Scripts\Activate.ps1`，或用 `.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000` 直接启动。
+> 若模拟器无法启动或缺少 AVD，可先创建（本机实测可用 Android 28 镜像）：`avdmanager create avd -n physsnap_x64 -k "system-images;android-28;google_apis;x86_64"`（镜像包名以 `sdkmanager --list` 实际安装的为准）。

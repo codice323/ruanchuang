@@ -22,6 +22,10 @@ class TelemetryStrip extends StatelessWidget {
   final List<TelemetryPoint> curvePoints;
   final String curveLabel;
   final Color curveColor;
+  /// Physical simulation time in seconds. Omitted for circuit telemetry.
+  final double? physicalTime;
+
+  static const double wideScreenWidth = 600;
 
   const TelemetryStrip({
     super.key,
@@ -29,10 +33,15 @@ class TelemetryStrip extends StatelessWidget {
     required this.curvePoints,
     required this.curveLabel,
     required this.curveColor,
+    this.physicalTime,
   });
 
   @override
   Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    final wide = screen.width >= wideScreenWidth || screen.width > screen.height;
+    final columns = wide ? 4 : 2;
+    final rows = wide ? 1 : 2;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: const BoxDecoration(
@@ -46,35 +55,28 @@ class TelemetryStrip extends StatelessWidget {
         children: [
           Expanded(
             flex: 3,
-            child: Wrap(
-              spacing: 14,
-              runSpacing: 6,
-              children: metrics.map((m) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      m.label.toUpperCase(),
-                      style: const TextStyle(
-                        color: ManimColors.muted,
-                        fontSize: 9,
-                        letterSpacing: 1.1,
-                      ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var row = 0; row < rows; row++) ...[
+                  if (row > 0) const SizedBox(height: 6),
+                  SizedBox(
+                    height: 34,
+                    child: Row(
+                      children: [
+                        for (var col = 0; col < columns; col++) ...[
+                          if (col > 0) const SizedBox(width: 6),
+                          Expanded(
+                            child: row * columns + col < metrics.length
+                                ? _MetricCell(metric: metrics[row * columns + col])
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      ],
                     ),
-                    const SizedBox(height: 1),
-                    Text(
-                      m.value,
-                      style: TextStyle(
-                        color: m.color,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                );
-              }).toList(),
+                  ),
+                ],
+              ],
             ),
           ),
           const SizedBox(width: 10),
@@ -108,6 +110,30 @@ class TelemetryStrip extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (physicalTime != null)
+                  Positioned(
+                    left: 4,
+                    bottom: 2,
+                    right: 4,
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          't = ${physicalTime!.toStringAsFixed(1)} s',
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: curveColor.withValues(alpha: 0.9),
+                            fontSize: 8.5,
+                            letterSpacing: 0.8,
+                            fontWeight: FontWeight.w600,
+                            backgroundColor: ManimColors.bg,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -115,6 +141,49 @@ class TelemetryStrip extends StatelessWidget {
       ),
     );
   }
+}
+
+class _MetricCell extends StatelessWidget {
+  final TelemetryMetric metric;
+
+  const _MetricCell({required this.metric});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        _fitText(
+          metric.label.toUpperCase(),
+          const TextStyle(
+            color: ManimColors.muted,
+            fontSize: 9,
+            letterSpacing: 1.1,
+          ),
+        ),
+        const SizedBox(height: 1),
+        _fitText(
+          metric.value,
+          TextStyle(
+            color: metric.color,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _fitText(String text, TextStyle style) => SizedBox(
+        width: double.infinity,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(text, maxLines: 1, softWrap: false, style: style),
+        ),
+      );
 }
 
 class _SparklinePainter extends CustomPainter {
