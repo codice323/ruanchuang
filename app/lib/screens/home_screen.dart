@@ -8,7 +8,8 @@ import '../widgets/snap_problem_sheet.dart';
 import 'lab_screen.dart';
 
 /// Launch screen: two feature entries + global settings.
-/// Prototype iteration — snap flow is a placeholder, settings are in-memory.
+/// Snap entry runs the full problem-to-scene flow; settings persist via
+/// [AppSettings] and drive backend requests.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
