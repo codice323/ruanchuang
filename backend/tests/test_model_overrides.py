@@ -24,6 +24,33 @@ def test_resolve_model_config_override_wins_over_env(monkeypatch):
     assert resolved["mentor_model"] == "m-ov"
 
 
+def test_resolve_model_config_override_ignores_env_mentor_model(monkeypatch):
+    monkeypatch.setenv("VLM_MODEL", "env-model")
+    monkeypatch.setenv("MENTOR_MODEL", "env-mentor")
+
+    resolved = _resolve_model_config(
+        model_base_url="http://ov:1",
+        model_api_key="sk-ov",
+        model_name="m-ov",
+    )
+    # Request override must not mix with the server's MENTOR_MODEL env.
+    assert resolved["mentor_model"] == "m-ov"
+
+    resolved_dashscope = _resolve_model_config(
+        model_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model_api_key="sk-ov",
+        model_name="m-ov",
+    )
+    assert resolved_dashscope["mentor_model"] == "qwen-flash"
+
+
+def test_resolve_model_config_empty_override_keeps_env_mentor_model(monkeypatch):
+    monkeypatch.setenv("MENTOR_MODEL", "env-mentor")
+
+    resolved = _resolve_model_config()
+    assert resolved["mentor_model"] == "env-mentor"
+
+
 def test_resolve_model_config_empty_falls_back_to_env(monkeypatch):
     monkeypatch.setenv("VLM_BASE_URL", "http://env-url")
     monkeypatch.setenv("VLM_API_KEY", "sk-env")

@@ -135,6 +135,9 @@ def _resolve_model_config(
     model_name: str = "",
 ) -> dict[str, str]:
     """Resolve effective model config: non-empty per-request overrides win over env vars."""
+    has_override = any(
+        (model_base_url.strip(), model_api_key.strip(), model_name.strip())
+    )
     base_url = (
         model_base_url.strip()
         or os.getenv("VLM_BASE_URL", "").strip()
@@ -146,7 +149,8 @@ def _resolve_model_config(
         or os.getenv("VLM_MODEL", "").strip()
         or "qwen3-vl-plus"
     )
-    mentor_env = os.getenv("MENTOR_MODEL", "").strip()
+    # Server-side MENTOR_MODEL must not leak into a request-scoped override.
+    mentor_env = "" if has_override else os.getenv("MENTOR_MODEL", "").strip()
     if mentor_env:
         mentor_model = mentor_env
     elif "dashscope.aliyuncs.com" in base_url:
@@ -162,16 +166,15 @@ def _resolve_model_config(
 
 
 def _get_client(base_url: str = "", api_key: str = "") -> Optional[AsyncOpenAI]:
-    resolved_base = (
-        base_url.strip()
-        or os.getenv("VLM_BASE_URL", "").strip()
-        or "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    )
-    resolved_key = api_key.strip() or os.getenv("VLM_API_KEY", "").strip()
-    if not resolved_key:
+    resolved = _resolve_model_config(model_base_url=base_url, model_api_key=api_key)
+    if not resolved["api_key"]:
         return None
     timeout_sec = float(os.getenv("VLM_TIMEOUT_SECONDS", "45"))
-    return AsyncOpenAI(api_key=resolved_key, base_url=resolved_base, timeout=timeout_sec)
+    return AsyncOpenAI(
+        api_key=resolved["api_key"],
+        base_url=resolved["base_url"],
+        timeout=timeout_sec,
+    )
 
 
 def _dashscope_extra_body(base_url: Optional[str] = None) -> dict:
