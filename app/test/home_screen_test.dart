@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:physsnap/models/app_settings.dart';
 import 'package:physsnap/screens/home_screen.dart';
+import 'package:physsnap/services/api_service.dart';
 import 'package:physsnap/theme/manim_theme.dart';
 
 Widget _wrapHome() {
@@ -56,5 +57,44 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('LIVE PHYSICS'), findsNothing);
+  });
+
+  testWidgets('settings fields prefilled and save persists to AppSettings',
+      (tester) async {
+    AppSettings.reset();
+    await tester.pumpWidget(_wrapHome());
+    await tester.pumpAndSettle();
+
+    // Prefilled defaults are visible in the fields.
+    expect(find.text(AppSettings.backendUrl), findsWidgets);
+    expect(find.text('qwen3-vl-plus'), findsWidgets);
+
+    await tester.ensureVisible(find.byKey(const Key('save_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const Key('model_name_field')), 'qwen-flash');
+    await tester.tap(find.byKey(const Key('save_settings_button')));
+    await tester.pump();
+
+    expect(AppSettings.modelName, 'qwen-flash');
+    expect(find.textContaining('设置已保存'), findsOneWidget);
+    // Flush the 2s SnackBar timer.
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('empty backend url falls back to default on save',
+      (tester) async {
+    AppSettings.reset();
+    await tester.pumpWidget(_wrapHome());
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('save_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('backend_url_field')), '');
+    await tester.tap(find.byKey(const Key('save_settings_button')));
+    await tester.pump();
+
+    expect(AppSettings.backendUrl, PhysSnapApiService.defaultBaseUrl());
+    await tester.pump(const Duration(seconds: 3));
   });
 }

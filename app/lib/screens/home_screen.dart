@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/app_settings.dart';
+import '../services/api_service.dart';
 import '../theme/manim_theme.dart';
 import 'lab_screen.dart';
 
@@ -13,6 +15,44 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  late final TextEditingController _backendUrlCtrl;
+  late final TextEditingController _modelBaseUrlCtrl;
+  late final TextEditingController _modelApiKeyCtrl;
+  late final TextEditingController _modelNameCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _backendUrlCtrl = TextEditingController(text: AppSettings.backendUrl);
+    _modelBaseUrlCtrl = TextEditingController(text: AppSettings.modelApiBaseUrl);
+    _modelApiKeyCtrl = TextEditingController(text: AppSettings.modelApiKey);
+    _modelNameCtrl = TextEditingController(text: AppSettings.modelName);
+  }
+
+  @override
+  void dispose() {
+    _backendUrlCtrl.dispose();
+    _modelBaseUrlCtrl.dispose();
+    _modelApiKeyCtrl.dispose();
+    _modelNameCtrl.dispose();
+    super.dispose();
+  }
+
+  void _saveSettings() {
+    final backend = _backendUrlCtrl.text.trim();
+    AppSettings.backendUrl =
+        backend.isEmpty ? PhysSnapApiService.defaultBaseUrl() : backend;
+    AppSettings.modelApiBaseUrl = _modelBaseUrlCtrl.text.trim();
+    AppSettings.modelApiKey = _modelApiKeyCtrl.text.trim();
+    AppSettings.modelName = _modelNameCtrl.text.trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('设置已保存（原型暂存于内存，重启后恢复默认）'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   void _openSnapTeaser() {
     showModalBottomSheet<void>(
       context: context,
@@ -108,6 +148,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: _openLab,
               ),
             ),
+            const SizedBox(height: 24),
+            const Divider(height: 1, color: ManimColors.line),
+            const SizedBox(height: 18),
+            _entrance(4, _buildSettingsSection()),
           ],
         ),
       ),
@@ -203,6 +247,72 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildSettingsSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'GLOBAL SETTINGS · 全局设置',
+          style: TextStyle(
+            fontSize: 9.5,
+            letterSpacing: 2.0,
+            fontWeight: FontWeight.w600,
+            color: ManimColors.teal,
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildField(
+          key: const Key('backend_url_field'),
+          label: 'FastAPI 后端地址',
+          controller: _backendUrlCtrl,
+        ),
+        const SizedBox(height: 12),
+        _buildField(
+          key: const Key('model_base_url_field'),
+          label: '模型接口地址',
+          controller: _modelBaseUrlCtrl,
+        ),
+        const SizedBox(height: 12),
+        _buildField(
+          key: const Key('model_api_key_field'),
+          label: '模型 API 密钥',
+          controller: _modelApiKeyCtrl,
+          obscure: true,
+        ),
+        const SizedBox(height: 12),
+        _buildField(
+          key: const Key('model_name_field'),
+          label: '模型名称',
+          controller: _modelNameCtrl,
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            key: const Key('save_settings_button'),
+            onPressed: _saveSettings,
+            child: const Text('保存设置'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildField({
+    required Key key,
+    required String label,
+    required TextEditingController controller,
+    bool obscure = false,
+  }) {
+    return TextField(
+      key: key,
+      controller: controller,
+      obscureText: obscure,
+      style: const TextStyle(fontSize: 13, color: ManimColors.ink),
+      decoration: InputDecoration(labelText: label),
     );
   }
 
