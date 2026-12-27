@@ -129,22 +129,55 @@ def get_model_routing_info() -> dict[str, str]:
     }
 
 
-def _get_client() -> Optional[AsyncOpenAI]:
-    api_key = os.getenv("VLM_API_KEY", "").strip()
-    if not api_key:
-        return None
+def _resolve_model_config(
+    model_base_url: str = "",
+    model_api_key: str = "",
+    model_name: str = "",
+) -> dict[str, str]:
+    """Resolve effective model config: non-empty per-request overrides win over env vars."""
     base_url = (
-        os.getenv("VLM_BASE_URL", "").strip()
+        model_base_url.strip()
+        or os.getenv("VLM_BASE_URL", "").strip()
         or "https://dashscope.aliyuncs.com/compatible-mode/v1"
     )
+    api_key = model_api_key.strip() or os.getenv("VLM_API_KEY", "").strip()
+    vlm_model = (
+        model_name.strip()
+        or os.getenv("VLM_MODEL", "").strip()
+        or "qwen3-vl-plus"
+    )
+    mentor_env = os.getenv("MENTOR_MODEL", "").strip()
+    if mentor_env:
+        mentor_model = mentor_env
+    elif "dashscope.aliyuncs.com" in base_url:
+        mentor_model = "qwen-flash"
+    else:
+        mentor_model = vlm_model
+    return {
+        "base_url": base_url,
+        "api_key": api_key,
+        "vlm_model": vlm_model,
+        "mentor_model": mentor_model,
+    }
+
+
+def _get_client(base_url: str = "", api_key: str = "") -> Optional[AsyncOpenAI]:
+    resolved_base = (
+        base_url.strip()
+        or os.getenv("VLM_BASE_URL", "").strip()
+        or "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
+    resolved_key = api_key.strip() or os.getenv("VLM_API_KEY", "").strip()
+    if not resolved_key:
+        return None
     timeout_sec = float(os.getenv("VLM_TIMEOUT_SECONDS", "45"))
-    return AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout_sec)
+    return AsyncOpenAI(api_key=resolved_key, base_url=resolved_base, timeout=timeout_sec)
 
 
-def _dashscope_extra_body() -> dict:
+def _dashscope_extra_body(base_url: Optional[str] = None) -> dict:
     """Disable Qwen3 extended thinking by default for snappy real-time lab UX."""
-    routing = get_model_routing_info()
-    if "dashscope.aliyuncs.com" not in routing["base_url"]:
+    effective = base_url or get_model_routing_info()["base_url"]
+    if "dashscope.aliyuncs.com" not in effective:
         return {}
     enable_thinking = os.getenv("VLM_ENABLE_THINKING", "false").strip().lower() == "true"
     return {"extra_body": {"enable_thinking": enable_thinking}}
@@ -157,8 +190,19 @@ async def analyze_physics_problem(
     fallback_category: str = "inclined_plane",
     client: Optional[AsyncOpenAI] = None,
     max_retries: int = 2,
+    model_base_url: str = "",
+    model_api_key: str = "",
+    model_name: str = "",
 ) -> PhysicsSceneDSL:
-    active_client = client if client is not None else _get_client()
+    has_override = any(
+        (model_base_url.strip(), model_api_key.strip(), model_name.strip())
+    )
+    if client is not None:
+        active_client = client
+    elif has_override:
+        active_client = _get_client(base_url=model_base_url, api_key=model_api_key)
+    else:
+        active_client = _get_client()
     presets = get_preset_scenes()
     resolved_fallback = infer_category_from_text(hint_text, fallback_category)
 
@@ -172,7 +216,13 @@ async def analyze_physics_problem(
         )
         return validate_and_repair_scene(scene)
 
-    model_name = get_model_routing_info()["vlm_model"]
+    if has_override:
+        routing = _resolve_model_config(
+            model_base_url, model_api_key, model_name
+        )
+    else:
+        routing = get_model_routing_info()
+    resolved_model_name = routing["vlm_model"]
     user_content: list[dict] = []
     if hint_text.strip():
         user_content.append(
@@ -204,11 +254,11 @@ async def analyze_physics_problem(
     for attempt in range(max_retries + 1):
         try:
             response = await active_client.chat.completions.create(
-                model=model_name,
+                model=resolved_model_name,
                 messages=messages,
                 response_format={"type": "json_object"},
                 temperature=0.1,
-                **_dashscope_extra_body(),
+                **_dashscope_extra_body(routing["base_url"]),
             )
             raw = response.choices[0].message.content or "{}"
             cleaned = extract_json_payload(raw)
@@ -270,13 +320,28 @@ def _build_local_explanation(
 async def explain_parameter_change(
     req: ExplainRequest,
     client: Optional[AsyncOpenAI] = None,
+    model_base_url: str = "",
+    model_api_key: str = "",
+    model_name: str = "",
 ) -> ExplainResponse:
     theory = compute_theoretical_metrics(req.scene)
-    active_client = client if client is not None else _get_client()
+    has_override = any(
+        (model_base_url.strip(), model_api_key.strip(), model_name.strip())
+    )
+    if client is not None:
+        active_client = client
+    elif has_override:
+        active_client = _get_client(base_url=model_base_url, api_key=model_api_key)
+    else:
+        active_client = _get_client()
     if active_client is None:
         return _build_local_explanation(req, theory)
 
-    model_name = get_model_routing_info()["mentor_model"]
+    if has_override:
+        routing = _resolve_model_config(model_base_url, model_api_key, model_name)
+    else:
+        routing = get_model_routing_info()
+    mentor_model_name = routing["mentor_model"]
     prompt = (
         f"当前物理实验：{req.scene.title}（{req.scene.problem_summary}）。\n"
         f"核心公式：{', '.join(req.scene.key_formulas) or '牛顿第二定律'}。\n"
@@ -288,11 +353,11 @@ async def explain_parameter_change(
     )
     try:
         response = await active_client.chat.completions.create(
-            model=model_name,
+            model=mentor_model_name,
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"},
             temperature=0.3,
-            **_dashscope_extra_body(),
+            **_dashscope_extra_body(routing["base_url"]),
         )
         raw = response.choices[0].message.content or "{}"
         data = json.loads(extract_json_payload(raw))

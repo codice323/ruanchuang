@@ -92,6 +92,9 @@ class ExplainRequest(BaseModel):
     scene: PhysicsSceneDSL
     changed_param: str = Field(..., description="学生刚刚修改的参数描述，如：将木块质量从 2kg 改为 5kg")
     telemetry: dict = Field(default_factory=dict, description="物理引擎回传的实时遥测数据（速度/加速度/受力）")
+    model_base_url: str = Field(default="", description="可选：请求级模型接口地址覆盖（空串=沿用服务端 env）")
+    model_api_key: str = Field(default="", description="可选：请求级模型 API 密钥覆盖（空串=沿用服务端 env）")
+    model_name: str = Field(default="", description="可选：请求级模型名称覆盖（空串=沿用服务端 env）")
 
 
 class ExplainResponse(BaseModel):

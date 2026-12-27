@@ -54,8 +54,11 @@ async def analyze_problem(
     image: Optional[UploadFile] = File(default=None),
     hint_text: str = Form(default=""),
     fallback_category: str = Form(default="inclined_plane"),
+    model_base_url: str = Form(default=""),
+    model_api_key: str = Form(default=""),
+    model_name: str = Form(default=""),
 ) -> PhysicsSceneDSL:
-    """上传物理题目图片或文字描述，返回标准化物理仿真场景 DSL"""
+    """上传物理题目图片或文字描述，返回标准化物理仿真场景 DSL（可携带请求级模型配置覆盖）"""
     image_bytes = await image.read() if image is not None else None
     image_mime = image.content_type or "image/jpeg" if image is not None else "image/jpeg"
     return await analyze_physics_problem(
@@ -63,10 +66,18 @@ async def analyze_problem(
         image_mime=image_mime,
         hint_text=hint_text,
         fallback_category=fallback_category,
+        model_base_url=model_base_url,
+        model_api_key=model_api_key,
+        model_name=model_name,
     )
 
 
 @app.post("/api/v1/explain", response_model=ExplainResponse)
 async def explain_change(req: ExplainRequest) -> ExplainResponse:
     """当学生在手机上拖动参数滑块后，由 AI 物理导师结合引擎遥测数据实时讲解原理"""
-    return await explain_parameter_change(req)
+    return await explain_parameter_change(
+        req,
+        model_base_url=req.model_base_url,
+        model_api_key=req.model_api_key,
+        model_name=req.model_name,
+    )
