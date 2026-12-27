@@ -1,8 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'models/app_settings.dart';
-import 'screens/home_screen.dart';
-import 'theme/manim_theme.dart';
+import 'core/models/app_settings.dart';
+import 'core/theme/manim_theme.dart';
+import 'modules/home/home_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

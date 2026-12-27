@@ -1,10 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:physsnap/data/preset_scenes.dart';
-import 'package:physsnap/engine/circuit_engine.dart';
-import 'package:physsnap/engine/mechanics_engine.dart';
 import 'package:physsnap/main.dart';
+import 'package:physsnap/modules/simulation/simulation_port.dart';
 
 void main() {
   test('MechanicsEngine steps all 5 mechanics presets smoothly', () {

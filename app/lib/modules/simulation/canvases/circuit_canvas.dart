@@ -2,8 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../engine/circuit_engine.dart';
-import '../theme/manim_theme.dart';
+import '../../../core/theme/manim_theme.dart';
+import '../engines/circuit_engine.dart';
 
 class CircuitCanvas extends StatelessWidget {
   final CircuitEngine engine;

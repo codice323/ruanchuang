@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:physsnap/data/preset_scenes.dart';
-import 'package:physsnap/models/app_settings.dart';
-import 'package:physsnap/services/api_service.dart';
+import 'package:physsnap/core/models/app_settings.dart';
+import 'package:physsnap/core/services/api_service.dart';
+import 'package:physsnap/modules/simulation/presets/preset_scenes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {

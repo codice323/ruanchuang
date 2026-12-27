@@ -1,11 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:physsnap/data/preset_scenes.dart';
-import 'package:physsnap/models/app_settings.dart';
-import 'package:physsnap/screens/home_screen.dart';
-import 'package:physsnap/screens/lab_screen.dart';
-import 'package:physsnap/services/api_service.dart';
-import 'package:physsnap/theme/manim_theme.dart';
+import 'package:physsnap/core/models/app_settings.dart';
+import 'package:physsnap/core/services/api_service.dart';
+import 'package:physsnap/core/theme/manim_theme.dart';
+import 'package:physsnap/modules/home/home_screen.dart';
+import 'package:physsnap/modules/lab_ui/lab_screen.dart';
+import 'package:physsnap/modules/simulation/presets/preset_scenes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _wrapHome() {

@@ -3,10 +3,10 @@ import 'dart:typed_data';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../data/preset_scenes.dart';
-import '../models/physics_scene.dart';
-import '../services/api_service.dart';
-import '../theme/manim_theme.dart';
+import '../../core/models/physics_scene.dart';
+import '../../core/services/api_service.dart';
+import '../../core/theme/manim_theme.dart';
+import '../simulation/presets/preset_scenes.dart';
 
 class SnapProblemSheet extends StatefulWidget {
   final PhysSnapApiService apiService;

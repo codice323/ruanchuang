@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
-import '../data/preset_scenes.dart';
+import '../../modules/simulation/presets/preset_scenes.dart';
 import '../models/app_settings.dart';
 import '../models/physics_scene.dart';
 

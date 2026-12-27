@@ -1,11 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../models/app_settings.dart';
-import '../models/physics_scene.dart';
-import '../services/api_service.dart';
-import '../theme/manim_theme.dart';
-import '../widgets/snap_problem_sheet.dart';
-import 'lab_screen.dart';
+import '../../core/models/app_settings.dart';
+import '../../core/models/physics_scene.dart';
+import '../../core/services/api_service.dart';
+import '../../core/theme/manim_theme.dart';
+import '../lab_ui/lab_screen.dart';
+import '../snap/snap_problem_sheet.dart';
 
 /// Launch screen: two feature entries + global settings.
 /// Snap entry runs the full problem-to-scene flow; settings persist via

@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:forge2d/forge2d.dart';
 
-import '../models/physics_scene.dart';
+import '../../../core/models/physics_scene.dart';
 
 class BodySnapshot {
   final PhysicsBody spec;

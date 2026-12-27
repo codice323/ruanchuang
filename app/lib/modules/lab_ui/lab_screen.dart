@@ -3,17 +3,14 @@ import 'dart:async';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../data/preset_scenes.dart';
-import '../engine/circuit_engine.dart';
-import '../engine/mechanics_engine.dart';
-import '../models/app_settings.dart';
-import '../models/physics_scene.dart';
-import '../services/api_service.dart';
-import '../theme/manim_theme.dart';
-import '../widgets/circuit_canvas.dart';
-import '../widgets/mechanics_canvas.dart';
-import '../widgets/snap_problem_sheet.dart';
-import '../widgets/telemetry_chart.dart';
+import '../../core/models/app_settings.dart';
+import '../../core/models/physics_scene.dart';
+import '../../core/services/api_service.dart';
+import '../../core/theme/manim_theme.dart';
+import '../simulation/simulation_port.dart';
+import '../snap/snap_problem_sheet.dart';
+import '../tutor/tutor_slot.dart';
+import 'widgets/telemetry_chart.dart';
 
 class LabScreen extends StatefulWidget {
   /// Optional scene to load on open (e.g. the result of the snap flow).
@@ -1036,6 +1033,11 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                                       height: 1.55,
                                     ),
                                   ),
+                      ),
+                      // Extension slot for Member 4's Tutor plugin (Knowledge Tree / Guided Acts)
+                      TutorSlot(
+                        scene: currentScene,
+                        onApplyScene: _selectScene,
                       ),
                     ],
                   ),

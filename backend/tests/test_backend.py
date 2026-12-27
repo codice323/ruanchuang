@@ -177,7 +177,8 @@ def test_vlm_self_repair_retry_loop():
     assert any("自愈闭环" in note for note in scene.validation_notes)
 
 
-def test_explain_local_fallback_includes_theory():
+def test_explain_local_fallback_includes_theory(monkeypatch):
+    monkeypatch.delenv("VLM_API_KEY", raising=False)
     req = ExplainRequest(
         scene=get_preset_scenes()["inclined_plane"],
         changed_param="将斜面倾角从 30° 调整为 45°",

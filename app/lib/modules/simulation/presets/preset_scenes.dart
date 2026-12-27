@@ -1,4 +1,4 @@
-import '../models/physics_scene.dart';
+import '../../../core/models/physics_scene.dart';
 
 const Map<String, String> kCategoryLabels = {
   'pulley': '滑轮组',

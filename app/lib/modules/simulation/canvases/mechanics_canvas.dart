@@ -3,9 +3,9 @@ import 'dart:math' as math;
 import 'package:forge2d/forge2d.dart' show Vector2;
 import 'package:material_ui/material_ui.dart';
 
-import '../engine/mechanics_engine.dart';
-import '../models/physics_scene.dart';
-import '../theme/manim_theme.dart';
+import '../../../core/models/physics_scene.dart';
+import '../../../core/theme/manim_theme.dart';
+import '../engines/mechanics_engine.dart';
 
 class MechanicsCanvas extends StatelessWidget {
   final MechanicsEngine engine;

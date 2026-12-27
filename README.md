@@ -18,18 +18,31 @@
 
 ---
 
-## 2. 目录结构
+## 2. 目录结构（4 人并行模块化布局）
+
+> 详细分工、接口契约与协作规范见 [docs/TEAM_WORKFLOW.md](docs/TEAM_WORKFLOW.md)。
 
 ```text
 软创/
 ├── README.md                  # 项目说明与运行指南
-├── docs/
-│   └── physics_dsl_spec.md    # 物理场景 JSON DSL 协议规范 v1.1
-├── backend/                   # Python FastAPI 后端（Qwen3-VL 识题 + 自愈校验 + Qwen-Flash 实时讲解）
+├── docs/                      # [4 号] 协议规范、团队分工、架构与竞赛交付文档
+│   ├── physics_dsl_spec.md    #   物理场景 JSON DSL 协议规范 v1.1
+│   └── TEAM_WORKFLOW.md       #   4 人并行分工与目录归属规范
+├── benchmark/                 # [4 号] 30 题真实物理题自动化评测基准
+├── backend/                   # [3 号] Python FastAPI 后端（Qwen3-VL + 自愈校验 + Qwen-Flash）
 │   ├── app/
-│   ├── tests/                 # pytest 单元测试
-│   └── .env.example           # 阿里云百炼双模型环境变量模板
-└── app/                       # Flutter Android 端侧物理仿真实验室（Forge2D / 纯 Dart MNA）
+│   ├── tests/                 #   pytest 单元测试
+│   └── .env.example           #   阿里云百炼双模型环境变量模板
+└── app/                       # Flutter Android 客户端
+    └── lib/
+        ├── core/              # [公共契约层] models/, services/api_service, theme/manim_theme
+        └── modules/
+            ├── simulation/    # [1 号] 力学/电路引擎、画布、预设场景（统一经 simulation_port.dart 导出）
+            ├── home/          # [2 号] 启动首页与全局设置
+            ├── snap/          # [2 号] 拍题识图弹窗
+            ├── notebook/      # [2 号] 错题物理实验本
+            ├── lab_ui/        # [2 号] 实验台页面与遥测条
+            └── tutor/         # [4 号] AI 导学扩展插件（经 TutorSlot 挂载）
 ```
 
 ---
