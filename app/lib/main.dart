@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'screens/lab_screen.dart';
+import 'screens/home_screen.dart';
 import 'theme/manim_theme.dart';
 
 void main() {
@@ -18,7 +18,7 @@ class PhysSnapApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       darkTheme: ManimTheme.buildDarkTheme(),
-      home: const LabScreen(),
+      home: const HomeScreen(),
     );
   }
 }

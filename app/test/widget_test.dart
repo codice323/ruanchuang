@@ -123,12 +123,26 @@ void main() {
     expect(engine.totalCurrentA, closeTo(0.0, 1e-4));
   });
 
-  testWidgets('PhysSnapApp renders main lab screen', (tester) async {
+  testWidgets('PhysSnapApp opens on HomeScreen and lab is reachable',
+      (tester) async {
     await tester.pumpWidget(const PhysSnapApp());
     await tester.pump(const Duration(milliseconds: 50));
 
+    // Launch screen shows first with both entries.
     expect(find.text('PhysSnap 拍物成真'), findsOneWidget);
+    expect(find.text('拍题'), findsOneWidget);
+    expect(find.text('仿真场景'), findsOneWidget);
+
+    // The lab screen is reachable via the 仿真场景 entry card.
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('仿真场景'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
     expect(find.text('斜面受力'), findsOneWidget);
     expect(find.text('电路连接'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
   });
 }
