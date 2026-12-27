@@ -4,6 +4,7 @@ import 'package:physsnap/models/app_settings.dart';
 import 'package:physsnap/screens/home_screen.dart';
 import 'package:physsnap/services/api_service.dart';
 import 'package:physsnap/theme/manim_theme.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _wrapHome() {
   return MaterialApp(
@@ -14,6 +15,24 @@ Widget _wrapHome() {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  test('AppSettings persists across save and reload', () async {
+    AppSettings.reset();
+    AppSettings.modelName = 'qwen-flash';
+    AppSettings.backendUrl = 'http://10.0.2.2:9000';
+    await AppSettings.persist();
+
+    // Simulate a fresh process: in-memory values drift, then load() restores.
+    AppSettings.modelName = 'changed';
+    AppSettings.backendUrl = 'http://changed';
+    await AppSettings.load();
+    expect(AppSettings.modelName, 'qwen-flash');
+    expect(AppSettings.backendUrl, 'http://10.0.2.2:9000');
+  });
+
   testWidgets('HomeScreen renders brand and both entries', (tester) async {
     AppSettings.reset();
     await tester.pumpWidget(_wrapHome());
@@ -59,7 +78,7 @@ void main() {
     expect(find.text('LIVE PHYSICS'), findsNothing);
   });
 
-  testWidgets('settings fields prefilled and save persists to AppSettings',
+  testWidgets('settings fields prefilled and save persists to storage',
       (tester) async {
     AppSettings.reset();
     await tester.pumpWidget(_wrapHome());
@@ -75,11 +94,12 @@ void main() {
         find.byKey(const Key('model_name_field')), 'qwen-flash');
     await tester.tap(find.byKey(const Key('save_settings_button')));
     await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
 
     expect(AppSettings.modelName, 'qwen-flash');
-    expect(find.textContaining('设置已保存'), findsOneWidget);
-    // Flush the 2s SnackBar timer.
-    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('设置已保存'), findsOneWidget);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('physsnap.model_name'), 'qwen-flash');
   });
 
   testWidgets('empty backend url falls back to default on save',

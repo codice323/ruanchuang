@@ -38,16 +38,18 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  void _saveSettings() {
+  Future<void> _saveSettings() async {
     final backend = _backendUrlCtrl.text.trim();
     AppSettings.backendUrl =
         backend.isEmpty ? PhysSnapApiService.defaultBaseUrl() : backend;
     AppSettings.modelApiBaseUrl = _modelBaseUrlCtrl.text.trim();
     AppSettings.modelApiKey = _modelApiKeyCtrl.text.trim();
     AppSettings.modelName = _modelNameCtrl.text.trim();
+    await AppSettings.persist();
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('设置已保存（原型暂存于内存，重启后恢复默认）'),
+        content: Text('设置已保存'),
         duration: Duration(seconds: 2),
       ),
     );

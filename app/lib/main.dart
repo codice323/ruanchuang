@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'models/app_settings.dart';
 import 'screens/home_screen.dart';
 import 'theme/manim_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppSettings.load();
   runApp(const PhysSnapApp());
 }
 
