@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:physsnap/data/preset_scenes.dart';
 import 'package:physsnap/models/app_settings.dart';
 import 'package:physsnap/screens/home_screen.dart';
+import 'package:physsnap/screens/lab_screen.dart';
 import 'package:physsnap/services/api_service.dart';
 import 'package:physsnap/theme/manim_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -117,6 +119,34 @@ void main() {
     expect(find.text('设置已保存'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('physsnap.model_name'), 'qwen-flash');
+  });
+
+  testWidgets('LabScreen loads circuit netlist from initialScene',
+      (tester) async {
+    AppSettings.reset();
+    final base = buildDefaultPresetScenes()
+        .firstWhere((s) => s.engine == 'circuit_js');
+    final custom = base.copyWith(
+      circuitNetlist: '\$ 1 0\n'
+          'v 160 320 160 160 0 0 40 12 0 0 0.5\n'
+          's 160 160 288 160 0 0 0\n'
+          'r 288 160 416 160 0 50\n'
+          'w 416 160 416 320 0\n'
+          'w 416 320 160 320 0',
+    );
+    await tester.pumpWidget(MaterialApp(
+      themeMode: ThemeMode.dark,
+      darkTheme: ManimTheme.buildDarkTheme(),
+      home: LabScreen(initialScene: custom),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    // 12V over 50Ω -> 240.0 mA. The engine's built-in default netlist
+    // (100Ω + 200Ω) would read 40.0 mA instead.
+    expect(find.text('240.0 mA'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
   });
 
   testWidgets('empty backend url falls back to default on save',

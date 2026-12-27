@@ -22,12 +22,18 @@ class AppSettings {
   static String modelName = defaultModelName;
 
   /// Restore every field from SharedPreferences (missing keys keep defaults).
+  /// Storage failures keep defaults instead of blocking app launch.
   static Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    backendUrl = prefs.getString(_kBackendUrl) ?? PhysSnapApiService.defaultBaseUrl();
-    modelApiBaseUrl = prefs.getString(_kModelBaseUrl) ?? defaultModelApiBaseUrl;
-    modelApiKey = prefs.getString(_kModelApiKey) ?? '';
-    modelName = prefs.getString(_kModelName) ?? defaultModelName;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      backendUrl =
+          prefs.getString(_kBackendUrl) ?? PhysSnapApiService.defaultBaseUrl();
+      modelApiBaseUrl = prefs.getString(_kModelBaseUrl) ?? defaultModelApiBaseUrl;
+      modelApiKey = prefs.getString(_kModelApiKey) ?? '';
+      modelName = prefs.getString(_kModelName) ?? defaultModelName;
+    } catch (_) {
+      // e.g. platform channel unavailable: fall back to in-memory defaults.
+    }
   }
 
   /// Write every field through to SharedPreferences.

@@ -62,7 +62,8 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
     _presets = buildDefaultPresetScenes();
     _activeScene = widget.initialScene ?? _presets.first;
     _mechanicsEngine = MechanicsEngine(_activeScene);
-    _circuitEngine = CircuitEngine(null);
+    _circuitEngine =
+        CircuitEngine(_isCircuit ? _activeScene.circuitNetlist : null);
 
     _ticker = createTicker(_onTick)..start();
     unawaited(_syncWithBackend(silent: true));
@@ -1128,21 +1129,24 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
             ),
             borderRadius: BorderRadius.circular(ManimTheme.radius),
           ),
-          child: SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            activeThumbColor: ManimColors.teal,
-            title: Text(
-              '开关 ${sw.id}（${sw.isClosed ? "闭合通路" : "断开断路"}）',
-              style: const TextStyle(fontSize: 12.5, color: ManimColors.ink),
+          child: Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              activeThumbColor: ManimColors.teal,
+              title: Text(
+                '开关 ${sw.id}（${sw.isClosed ? "闭合通路" : "断开断路"}）',
+                style: const TextStyle(fontSize: 12.5, color: ManimColors.ink),
+              ),
+              value: sw.isClosed,
+              onChanged: (_) {
+                final desc = _circuitEngine.toggleSwitch(sw.id);
+                setState(() {});
+                _notifyCanvasAndTelemetry();
+                unawaited(_requestAiExplanation(desc));
+              },
             ),
-            value: sw.isClosed,
-            onChanged: (_) {
-              final desc = _circuitEngine.toggleSwitch(sw.id);
-              setState(() {});
-              _notifyCanvasAndTelemetry();
-              unawaited(_requestAiExplanation(desc));
-            },
           ),
         ),
       );

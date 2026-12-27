@@ -50,6 +50,8 @@ class _HomeScreenState extends State<HomeScreen> {
     AppSettings.modelName = _modelNameCtrl.text.trim();
     await AppSettings.persist();
     if (!mounted) return;
+    // Reflect the normalized value (empty backend falls back to default).
+    _backendUrlCtrl.text = AppSettings.backendUrl;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('设置已保存'),
