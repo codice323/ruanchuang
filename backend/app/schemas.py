@@ -11,6 +11,8 @@ SceneCategory = Literal[
     "collision",
     "pendulum",
     "circuit",
+    "projectile",
+    "spring",
 ]
 
 EngineType = Literal["mechanics_2d", "circuit_js"]
@@ -65,6 +67,7 @@ class ParameterControl(BaseModel):
         "gravity",
         "vx",
         "length",
+        "height_m", "speed_ms", "mass_kg", "stiffness_n_m", "amplitude_m",
     ]
     min_value: float
     max_value: float
@@ -73,7 +76,24 @@ class ParameterControl(BaseModel):
     unit: str = ""
 
 
+class Projectile(BaseModel, extra="forbid", allow_inf_nan=False):
+    height_m: float = Field(gt=0, le=100000)
+    speed_ms: float = Field(gt=0, le=10000)
+    direction: Literal["left", "right"] = "right"
+
+
+class Spring(BaseModel, extra="forbid", allow_inf_nan=False):
+    mass_kg: float = Field(ge=1e-6, le=1e6)
+    stiffness_n_m: float = Field(ge=1e-6, le=1e9)
+    amplitude_m: float = Field(gt=0, le=1000)
+    axis: Literal["horizontal", "vertical"] = "horizontal"
+    start: Literal["positive", "negative"] = "positive"
+
+
 class PhysicsSceneDSL(BaseModel):
+    motion: Projectile | Spring | None = None
+    # Optional observations retained across analyze -> theory -> explain.
+    exam: dict[str, float | str | bool | list[float]] = Field(default_factory=dict)
     scene_id: str
     title: str
     category: SceneCategory
@@ -90,7 +110,10 @@ class PhysicsSceneDSL(BaseModel):
 
 class ExplainRequest(BaseModel):
     scene: PhysicsSceneDSL
-    changed_param: str = Field(..., description="学生刚刚修改的参数描述，如：将木块质量从 2kg 改为 5kg")
+    changed_param: str = Field(
+        default="请按原题逐项解答所问，给出带单位的数值和简要推导。",
+        description="首次讲解可省略。调参时填写学生的操作，例如将木块质量从 2kg 改为 5kg。",
+    )
     telemetry: dict = Field(default_factory=dict, description="物理引擎回传的实时遥测数据（速度/加速度/受力）")
     model_base_url: str = Field(default="", description="可选：请求级模型接口地址覆盖（空串=沿用服务端 env）")
     model_api_key: str = Field(default="", description="可选：请求级模型 API 密钥覆盖（空串=沿用服务端 env）")
