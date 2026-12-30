@@ -8,6 +8,14 @@ import '../../core/services/api_service.dart';
 import '../../core/theme/manim_theme.dart';
 import '../simulation/presets/preset_scenes.dart';
 
+class SnapProblemResult {
+  final PhysicsSceneDSL scene;
+  final String hint;
+  final Uint8List? image;
+
+  const SnapProblemResult({required this.scene, required this.hint, this.image});
+}
+
 class SnapProblemSheet extends StatefulWidget {
   final PhysSnapApiService apiService;
   final String initialCategory;
@@ -73,14 +81,16 @@ class _SnapProblemSheetState extends State<SnapProblemSheet> {
       _error = null;
     });
     try {
+      final hint = _hintController.text.trim();
+      final image = _imageBytes;
       final scene = await widget.apiService.analyzeProblem(
-        imageBytes: _imageBytes,
+        imageBytes: image,
         fileName: _fileName,
-        hintText: _hintController.text.trim(),
+        hintText: hint,
         fallbackCategory: _fallbackCategory,
       );
       if (!mounted) return;
-      Navigator.of(context).pop<PhysicsSceneDSL>(scene);
+      Navigator.of(context).pop(SnapProblemResult(scene: scene, hint: hint, image: image));
     } catch (e) {
       if (!mounted) return;
       setState(() {

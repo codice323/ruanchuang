@@ -7,16 +7,24 @@ import '../../core/models/app_settings.dart';
 import '../../core/models/physics_scene.dart';
 import '../../core/services/api_service.dart';
 import '../../core/theme/manim_theme.dart';
+import '../notebook/notebook_editor.dart';
+import '../notebook/notebook_store.dart';
 import '../simulation/simulation_port.dart';
 import '../snap/snap_problem_sheet.dart';
 import '../tutor/tutor_slot.dart';
+import 'widgets/studio_navigation.dart';
 import 'widgets/telemetry_chart.dart';
 
 class LabScreen extends StatefulWidget {
   /// Optional scene to load on open (e.g. the result of the snap flow).
   final PhysicsSceneDSL? initialScene;
 
-  const LabScreen({super.key, this.initialScene});
+  final SnapProblemResult? source;
+  final NotebookQuestion? question;
+  final NotebookExperiment? experiment;
+
+  const LabScreen({super.key, this.initialScene, this.source, this.question, this.experiment})
+    : assert((question == null) == (experiment == null));
 
   @override
   State<LabScreen> createState() => _LabScreenState();
@@ -36,7 +44,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
   final ValueNotifier<int> _telemetryNotifier = ValueNotifier<int>(0);
   final Map<String, double> _sliderDragStart = {};
 
-  Duration _lastTick = Duration.zero;
+  Duration? _lastTick;
   Duration _lastTelemetryRefresh = Duration.zero;
   bool _showVectors = true;
   bool _showDecomposition = true;
@@ -46,6 +54,22 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
   int _activeFormulaIndex = 0;
   ExplainResponse? _mentorReply;
   String? _lastChangedParam;
+
+  final _notebook = NotebookStore.instance;
+  NotebookQuestion? _question;
+  SnapProblemResult? _source;
+  late ExperimentConfig _original;
+  ExperimentConfig? _replayConfig;
+  bool _confirming = false;
+  bool _allowPop = false;
+
+  ExperimentConfig get _currentConfig => ExperimentConfig.capture(
+    _isCircuit ? _activeScene : _mechanicsEngine.scene,
+    _circuitEngine,
+  );
+
+  bool get _hasUnsavedExperiment =>
+      _question != null && _question!.matching(_currentConfig) == null;
 
   bool get _isCircuit => _activeScene.engine == 'circuit_js';
 
@@ -58,13 +82,24 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
   void initState() {
     super.initState();
     _presets = buildDefaultPresetScenes();
-    _activeScene = widget.initialScene ?? _presets.first;
-    _mechanicsEngine = MechanicsEngine(_activeScene);
+    _question = widget.question;
+    _source = widget.source;
+    _replayConfig = widget.experiment?.config;
+    _activeScene = _replayConfig?.scene ?? widget.initialScene ?? _presets.first;
+    _mechanicsEngine = MechanicsEngine(_activeScene)..isRunning = false;
     _circuitEngine =
-        CircuitEngine(_isCircuit ? _activeScene.circuitNetlist : null);
+        CircuitEngine(_isCircuit ? _activeScene.circuitNetlist : null)
+          ..isRunning = false;
 
-    _ticker = createTicker(_onTick)..start();
-    unawaited(_syncWithBackend(silent: true));
+    _ticker = createTicker(_onTick);
+    final replay = _replayConfig;
+    if (replay != null && _isCircuit && !replay.restoreCircuit(_circuitEngine)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _notebookMessage('元件与记录不匹配，无法完整复现实验');
+      });
+    }
+    _original = _question?.original ?? _currentConfig;
+    if (replay == null) unawaited(_syncWithBackend(silent: true));
   }
 
   @override
@@ -80,11 +115,21 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
     _telemetryNotifier.value++;
   }
 
+  void _onMechanicsInteraction() {
+    _notifyCanvasAndTelemetry();
+    if (_question != null &&
+        _mechanicsEngine.scene.category == 'lever' &&
+        !_mechanicsEngine.isSlidingLeverWeight) {
+      // Refresh the unsaved-experiment exit guard after a lever drag ends.
+      setState(() {});
+    }
+  }
+
   void _onTick(Duration elapsed) {
-    final dt = _lastTick == Duration.zero
-        ? (1.0 / 60.0)
-        : (elapsed - _lastTick).inMicroseconds / 1e6;
+    final previousTick = _lastTick;
     _lastTick = elapsed;
+    if (previousTick == null) return;
+    final dt = (elapsed - previousTick).inMicroseconds / 1e6;
 
     if (_isCircuit) {
       _circuitEngine.step(dt);
@@ -124,9 +169,17 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
     }
   }
 
-  void _selectScene(PhysicsSceneDSL scene) {
+  Future<void> _changeScene(PhysicsSceneDSL scene) async {
+    if (await _confirmLeave() && mounted) _selectScene(scene);
+  }
+
+  void _selectScene(PhysicsSceneDSL scene, {SnapProblemResult? source}) {
     setState(() {
+      _setPlaying(false);
       _activeScene = scene;
+      _question = null;
+      _source = source;
+      _replayConfig = null;
       _mentorReply = null;
       _lastChangedParam = null;
       _activeFormulaIndex = 0;
@@ -134,35 +187,72 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
       if (scene.engine == 'circuit_js') {
         _circuitEngine.loadNetlist(scene.circuitNetlist);
       } else {
-        _mechanicsEngine.loadScene(scene, autoPlay: true);
+        _mechanicsEngine.loadScene(scene, autoPlay: false);
       }
+      _original = _currentConfig;
     });
     _notifyCanvasAndTelemetry();
   }
 
   void _resetSimulation() {
     setState(() {
+      _setPlaying(false);
+      final replay = _replayConfig;
       if (_isCircuit) {
-        _circuitEngine.loadNetlist(_activeScene.circuitNetlist);
+        if (replay == null) {
+          _circuitEngine.loadNetlist(_activeScene.circuitNetlist);
+        } else if (!replay.restoreCircuit(_circuitEngine)) {
+          _notebookMessage('元件与记录不匹配，无法完整复现实验');
+        }
+      } else if (replay != null) {
+        _mechanicsEngine.loadScene(replay.scene, autoPlay: false);
       } else {
-        _mechanicsEngine.reset(autoPlay: true);
+        _mechanicsEngine.reset(autoPlay: false);
       }
     });
     _notifyCanvasAndTelemetry();
   }
 
+  void _setPlaying(bool playing) {
+    if (_isCircuit) {
+      _circuitEngine.isRunning = playing;
+    } else {
+      _mechanicsEngine.isRunning = playing;
+      if (!playing) _mechanicsEngine.endDrag();
+    }
+
+    if (playing) {
+      _lastTick = null;
+      _lastTelemetryRefresh = Duration.zero;
+      _ticker.start();
+    } else {
+      _ticker.stop();
+    }
+  }
+
   void _togglePlayPause() {
+    setState(() => _setPlaying(!_ticker.isActive));
+    _notifyCanvasAndTelemetry();
+  }
+
+  void _updateParameter(VoidCallback update) {
     setState(() {
-      if (_isCircuit) {
-        _circuitEngine.isRunning = !_circuitEngine.isRunning;
-      } else {
-        _mechanicsEngine.isRunning = !_mechanicsEngine.isRunning;
-      }
+      _setPlaying(false);
+      update();
     });
+    _notifyCanvasAndTelemetry();
+  }
+
+  void _toggleCircuitSwitch(String switchId) {
+    late final String description;
+    _updateParameter(() {
+      description = _circuitEngine.toggleSwitch(switchId);
+    });
+    unawaited(_requestAiExplanation(description));
   }
 
   void _cycleTimeScale() {
-    setState(() {
+    _updateParameter(() {
       if (_mechanicsEngine.timeScale >= 1.0) {
         _mechanicsEngine.timeScale = 0.5;
       } else if (_mechanicsEngine.timeScale >= 0.5) {
@@ -219,8 +309,156 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
     });
   }
 
+  void _notebookMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _requestBack() async {
+    if (!await _confirmLeave() || !mounted) return;
+    setState(() => _allowPop = true);
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) await Navigator.of(context).maybePop();
+  }
+
+  Future<bool> _confirmLeave() async {
+    if (_confirming) return false;
+    if (!_hasUnsavedExperiment) return true;
+    _confirming = true;
+    setState(() => _setPlaying(false));
+    _notifyCanvasAndTelemetry();
+    try {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('保存本次参数修改？'),
+          content: const Text('当前参数还没有保存到这道题。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(context, 'discard'), child: const Text('放弃修改')),
+            FilledButton(onPressed: () => Navigator.pop(context, 'save'), child: const Text('保存为新实验')),
+          ],
+        ),
+      );
+      if (!mounted) return false;
+      if (choice == 'discard') return true;
+      if (choice == 'save') {
+        return await _openNotebookBookmark(allowNewQuestion: false);
+      }
+      return false;
+    } finally {
+      _confirming = false;
+    }
+  }
+
+  String _experimentName(List<({String label, String text})> differences) {
+    if (differences.isEmpty) return '调整参数';
+    final first = differences.first.label;
+    return differences.length == 1 ? '调整$first' : '调整$first等 ${differences.length} 项';
+  }
+
+  Future<bool> _openNotebookBookmark({bool allowNewQuestion = true}) async {
+    setState(() => _setPlaying(false));
+    _notifyCanvasAndTelemetry();
+    final config = _currentConfig;
+    final question = _question;
+    final original = question?.original ?? _original;
+    final changes = config.differences(original);
+    if (question == null) return _saveNewQuestion(config, original: original);
+
+    var saveAsNew = false;
+    final existing = question.matching(config);
+    final updated = await showNotebookEditor(
+      context,
+      title: existing == null ? '追加实验' : '已保存此实验',
+      name: existing?.name ?? _experimentName(changes),
+      note: existing?.observation ?? '',
+      nameLabel: '实验名称',
+      noteLabel: '本次观察',
+      submit: existing == null ? '保存实验' : '保存名称与观察',
+      preview: [
+        '${question.title} · ${question.categoryLabel}',
+        if (changes.isEmpty) '与原始实验条件相同'
+        else for (final change in changes) '${change.label}  ${change.text}',
+      ],
+      alternativeLabel: allowNewQuestion ? '另存为新题' : null,
+      alternative: () {
+        saveAsNew = true;
+        Navigator.of(context).pop();
+      },
+      save: (name, note) async {
+        final latest = await _notebook.read(question.id);
+        if (latest == null) throw StateError('Question unavailable');
+        final duplicate = latest.matching(config);
+        if (existing == null && duplicate != null) return latest;
+        final edited = existing?.edit(name, note) ??
+            NotebookExperiment(config: config, name: name, observation: note);
+        final entries = [
+          for (final item in latest.experiments)
+            item.id == edited.id ? edited : item,
+          if (existing == null) edited,
+        ];
+        final result = latest.edit(experiments: entries);
+        await _notebook.save(result);
+        return result;
+      },
+    );
+    if (!mounted) return false;
+    if (saveAsNew) return _saveNewQuestion(config, original: config, copyFrom: question);
+    return _associateQuestion(updated);
+  }
+
+  Future<bool> _saveNewQuestion(
+    ExperimentConfig config, {
+    required ExperimentConfig original,
+    NotebookQuestion? copyFrom,
+  }) async {
+    final changes = config.differences(original);
+    final snapped = copyFrom?.snapped ?? (_source != null);
+    final hint = copyFrom?.hint ?? _source?.hint ?? '';
+    final scene = original.scene;
+    final category = kCategoryLabels[scene.category] ?? scene.category;
+    final saved = await showNotebookEditor(
+      context,
+      title: copyFrom == null ? '加入错题实验本' : '另存为新题',
+      name: (copyFrom?.title ?? scene.title).trim().isEmpty ? category : copyFrom?.title ?? scene.title,
+      nameLabel: '题目名称',
+      noteLabel: '错因笔记',
+      submit: '保存题目与实验',
+      preview: [
+        '$category · ${snapped ? '拍题' : '预设'}',
+        '原始实验  ${original.summary}',
+        for (final change in changes) '${change.label}  ${change.text}',
+        '将保存 ${changes.isEmpty ? 1 : 2} 次实验',
+      ],
+      save: (name, note) async {
+        final image = copyFrom == null ? _source?.image : await _notebook.image(copyFrom.id);
+        final entry = NotebookQuestion(
+          title: name, hint: hint, note: note, snapped: snapped, hasImage: image != null,
+          experiments: [
+            NotebookExperiment(config: original, name: '原始实验'),
+            if (changes.isNotEmpty) NotebookExperiment(config: config, name: _experimentName(changes)),
+          ],
+        );
+        await _notebook.save(entry, newImage: image);
+        return entry;
+      },
+    );
+    return mounted && _associateQuestion(saved);
+  }
+
+  bool _associateQuestion(NotebookQuestion? saved) {
+    if (saved == null) return false;
+    setState(() {
+      _question = saved;
+      _original = saved.original;
+    });
+    _notebookMessage('已保存到错题实验本');
+    return true;
+  }
+
   Future<void> _openSnapSheet() async {
-    final result = await showModalBottomSheet<PhysicsSceneDSL>(
+    if (!await _confirmLeave() || !mounted) return;
+    final result = await showModalBottomSheet<SnapProblemResult>(
       context: context,
       isScrollControlled: true,
       backgroundColor: ManimColors.bg,
@@ -233,16 +471,17 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
       ),
     );
     if (result != null && mounted) {
-      _selectScene(result);
+      _selectScene(result.scene, source: result);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已加载仿真场景：${result.title}')),
+        SnackBar(content: Text('已加载仿真场景：${result.scene.title}')),
       );
     }
   }
 
   Future<void> _openServerSettings() async {
     final controller = TextEditingController(text: _api.baseUrl);
-    final updated = await showDialog<String>(
+    final inspect = Object();
+    final updated = await showDialog<Object>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ManimColors.surface,
@@ -285,6 +524,10 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                 labelText: '后端 Base URL',
               ),
             ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(inspect),
+              child: const Text('查看场景数据'),
+            ),
           ],
         ),
         actions: [
@@ -305,7 +548,10 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
       ),
     );
     controller.dispose();
-    if (updated != null && updated.isNotEmpty) {
+    if (!mounted) return;
+    if (identical(updated, inspect)) {
+      _openDslInspector();
+    } else if (updated is String && updated.isNotEmpty) {
       _api.baseUrl = updated;
       AppSettings.backendUrl = updated;
       await AppSettings.persist();
@@ -429,86 +675,30 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: _allowPop || !_hasUnsavedExperiment,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _hasUnsavedExperiment) unawaited(_requestBack());
+    },
+    child: _buildLab(context),
+  );
+
+  Widget _buildLab(BuildContext context) {
     final currentScene = _isCircuit ? _activeScene : _mechanicsEngine.scene;
-    final isPlaying =
-        _isCircuit ? _circuitEngine.isRunning : _mechanicsEngine.isRunning;
+    final isPlaying = _ticker.isActive;
     final sceneNo = _activeSceneNumber.toString().padLeft(2, '0');
 
     return Scaffold(
       backgroundColor: ManimColors.bg,
-      appBar: AppBar(
-        backgroundColor: ManimColors.bg,
-        elevation: 0,
-        titleSpacing: 14,
-        bottom: const PreferredSize(
-          preferredSize: Size.fromHeight(1),
-          child: Divider(height: 1, thickness: 1, color: ManimColors.line),
-        ),
-        title: Row(
-          children: [
-            const Text(
-              'P',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                color: ManimColors.ink,
-                letterSpacing: -0.8,
-              ),
-            ),
-            const Icon(
-              Icons.north_east,
-              size: 14,
-              color: ManimColors.gold,
-            ),
-            const Text(
-              'S',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                color: ManimColors.ink,
-                letterSpacing: -0.8,
-              ),
-            ),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'PhysSnap 拍物成真',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: ManimColors.ink,
-                    ),
-                  ),
-                  Text(
-                    'PHYSICS STUDIO',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 8.5,
-                      color: ManimColors.muted,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+      appBar: StudioAppBar(
         actions: [
           IconButton(
-            tooltip: '查看 DSL JSON',
+            tooltip: _question == null ? '加入错题实验本' : '已关联错题实验本',
             visualDensity: VisualDensity.compact,
             padding: const EdgeInsets.all(6),
             constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-            onPressed: _openDslInspector,
-            icon: const Icon(Icons.data_object, size: 18, color: ManimColors.muted),
+            onPressed: _openNotebookBookmark,
+            icon: Icon(_question == null ? Icons.bookmark_border : Icons.bookmark, size: 19, color: ManimColors.violet),
           ),
           IconButton(
             tooltip: _backendOnline ? '后端已在线' : '配置后端地址（当前离线）',
@@ -562,66 +752,16 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
             final canvasHeight = (constraints.maxHeight * 0.41).clamp(176.0, 320.0);
             return Column(
               children: [
-                // 1. Numbered Editorial Scene Switcher (01 ~ 06)
-                SizedBox(
-                  height: 46,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _presets.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
-                    itemBuilder: (context, index) {
-                      final s = _presets[index];
-                      final selected = s.category == _activeScene.category;
-                      final label = kCategoryLabels[s.category] ?? s.title;
-                      final numStr = (index + 1).toString().padLeft(2, '0');
-                      return InkWell(
-                        onTap: () => _selectScene(s),
-                        borderRadius: BorderRadius.circular(ManimTheme.radius),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? ManimColors.activeSurface
-                                : Colors.transparent,
-                            border: Border.all(
-                              color: selected
-                                  ? ManimColors.activeBorder
-                                  : ManimColors.line,
-                            ),
-                            borderRadius: BorderRadius.circular(ManimTheme.radius),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                numStr,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: selected
-                                      ? ManimColors.teal
-                                      : ManimColors.muted.withValues(alpha: 0.7),
-                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                label,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: selected ? ManimColors.ink : ManimColors.muted,
-                                  fontWeight:
-                                      selected ? FontWeight.w600 : FontWeight.normal,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                StudioCategoryRail(
+                  tabs: [
+                    for (final (index, scene) in _presets.indexed)
+                      StudioCategoryTab(
+                        label: kCategoryLabels[scene.category] ?? scene.title,
+                        number: index + 1,
+                        selected: scene.category == _activeScene.category,
+                        onTap: () => _changeScene(scene),
+                      ),
+                  ],
                 ),
 
                 // 2. Math-To-Manim Observatory Stage (Radial Spotlight + Hairline Chrome)
@@ -643,20 +783,18 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                                 ? CircuitCanvas(
                                     engine: _circuitEngine,
                                     repaint: _frameNotifier,
-                                    onSwitchToggled: (switchId) {
-                                      final desc = _circuitEngine.toggleSwitch(switchId);
-                                      setState(() {});
-                                      _notifyCanvasAndTelemetry();
-                                      unawaited(_requestAiExplanation(desc));
-                                    },
+                                    onSwitchToggled: _toggleCircuitSwitch,
                                   )
-                                : MechanicsCanvas(
-                                    engine: _mechanicsEngine,
-                                    repaint: _frameNotifier,
-                                    showVectors: _showVectors,
-                                    showDecomposition: _showDecomposition,
-                                    showTrails: _showTrails,
-                                    onInteractionChanged: _notifyCanvasAndTelemetry,
+                                : AbsorbPointer(
+                                    absorbing: !isPlaying,
+                                    child: MechanicsCanvas(
+                                      engine: _mechanicsEngine,
+                                      repaint: _frameNotifier,
+                                      showVectors: _showVectors,
+                                      showDecomposition: _showDecomposition,
+                                      showTrails: _showTrails,
+                                      onInteractionChanged: _onMechanicsInteraction,
+                                    ),
                                   ),
                           ),
                           // Stage top chrome: ● LIVE indicator + inline minimal controls
@@ -703,7 +841,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           _StageChromeButton(
-                                            label: isPlaying ? '暂停' : '运行',
+                                            label: isPlaying ? '暂停' : '开始',
                                             active: !isPlaying,
                                             onTap: _togglePlayPause,
                                           ),
@@ -755,7 +893,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                             ),
                           ),
                           // Bottom-right drag hint for mechanics
-                          if (!_isCircuit)
+                          if (!_isCircuit && isPlaying)
                             const Positioned(
                               right: 12,
                               bottom: 7,
@@ -791,6 +929,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                           : (_mechanicsEngine.ghostBaseline?.speedHistory ?? const []),
                       curveLabel: _isCircuit ? 'I-t (mA)' : 'v-t (m/s)',
                       curveColor: _isCircuit ? ManimColors.gold : ManimColors.teal,
+                      physicalTime: _isCircuit ? _circuitEngine.elapsedTime : null,
                     ),
                   ),
                 ),
@@ -1093,7 +1232,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                       // Extension slot for Member 4's Tutor plugin (Knowledge Tree / Guided Acts)
                       TutorSlot(
                         scene: currentScene,
-                        onApplyScene: _selectScene,
+                        onApplyScene: _changeScene,
                       ),
                     ],
                   ),
@@ -1154,10 +1293,11 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                 _sliderDragStart[ctrl.id] = startVal;
               },
               onChanged: (v) {
-                setState(() {
+                _updateParameter(() {
                   _mechanicsEngine.applyControl(ctrl, v);
+                  // Rebuilding the world can turn on engine playback.
+                  _mechanicsEngine.isRunning = false;
                 });
-                _notifyCanvasAndTelemetry();
               },
               onChangeEnd: (v) {
                 final startVal = _sliderDragStart.remove(ctrl.id) ?? value;
@@ -1198,12 +1338,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                 style: const TextStyle(fontSize: 12.5, color: ManimColors.ink),
               ),
               value: sw.isClosed,
-              onChanged: (_) {
-                final desc = _circuitEngine.toggleSwitch(sw.id);
-                setState(() {});
-                _notifyCanvasAndTelemetry();
-                unawaited(_requestAiExplanation(desc));
-              },
+              onChanged: (_) => _toggleCircuitSwitch(sw.id),
             ),
           ),
         ),
@@ -1243,8 +1378,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                 _sliderDragStart['v_${src.id}'] = startVal;
               },
               onChanged: (v) {
-                setState(() => _circuitEngine.updateVoltage(src.id, v));
-                _notifyCanvasAndTelemetry();
+                _updateParameter(() => _circuitEngine.updateVoltage(src.id, v));
               },
               onChangeEnd: (v) {
                 final startVal = _sliderDragStart.remove('v_${src.id}') ?? val;
@@ -1291,8 +1425,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                 _sliderDragStart['r_${res.id}'] = startVal;
               },
               onChanged: (v) {
-                setState(() => _circuitEngine.updateResistance(res.id, v));
-                _notifyCanvasAndTelemetry();
+                _updateParameter(() => _circuitEngine.updateResistance(res.id, v));
               },
               onChangeEnd: (v) {
                 final startVal = _sliderDragStart.remove('r_${res.id}') ?? val;
