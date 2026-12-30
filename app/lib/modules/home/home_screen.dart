@@ -1,10 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/app_settings.dart';
-import '../../core/models/physics_scene.dart';
 import '../../core/services/api_service.dart';
 import '../../core/theme/manim_theme.dart';
 import '../lab_ui/lab_screen.dart';
+import '../notebook/notebook_screen.dart';
+import '../notebook/notebook_store.dart';
 import '../snap/snap_problem_sheet.dart';
 
 /// Launch screen: two feature entries + global settings.
@@ -23,9 +24,12 @@ class _HomeScreenState extends State<HomeScreen> {
   late final TextEditingController _modelApiKeyCtrl;
   late final TextEditingController _modelNameCtrl;
 
+  int _notebookCount = 0;
+
   @override
   void initState() {
     super.initState();
+    _refreshNotebookCount();
     _backendUrlCtrl = TextEditingController(text: AppSettings.backendUrl);
     _modelBaseUrlCtrl = TextEditingController(text: AppSettings.modelApiBaseUrl);
     _modelApiKeyCtrl = TextEditingController(text: AppSettings.modelApiKey);
@@ -60,8 +64,17 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _refreshNotebookCount() async {
+    try {
+      final result = await NotebookStore.instance.list();
+      if (mounted) setState(() => _notebookCount = result.questions.length);
+    } catch (_) {
+      // The notebook list offers retry if the local store is unavailable.
+    }
+  }
+
   Future<void> _openSnapFlow() async {
-    final result = await showModalBottomSheet<PhysicsSceneDSL>(
+    final result = await showModalBottomSheet<SnapProblemResult>(
       context: context,
       isScrollControlled: true,
       backgroundColor: ManimColors.bg,
@@ -72,18 +85,28 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (result != null && mounted) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => LabScreen(initialScene: result),
-        ),
-      );
+      await _pushLab(LabScreen(initialScene: result.scene, source: result));
     }
   }
 
-  void _openLab() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const LabScreen()),
-    );
+  Future<void> _pushLab(LabScreen screen) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
+    await _refreshNotebookCount();
+  }
+
+  Future<void> _openLab() => _pushLab(const LabScreen());
+
+  Future<void> _openNotebook() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => NotebookScreen(
+        openSnap: _openSnapFlow,
+        openLab: _openLab,
+        openExperiment: (question, experiment) => _pushLab(
+          LabScreen(question: question, experiment: experiment),
+        ),
+      ),
+    ));
+    await _refreshNotebookCount();
   }
 
   /// One-shot staggered entrance: fade + gentle rise, no looping motion.
@@ -138,10 +161,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: _openLab,
               ),
             ),
+            const SizedBox(height: 10),
+            _entrance(4, _buildEntryCard(
+              number: '03',
+              title: '错题实验本',
+              description: _notebookCount == 0 ? '保存实验，随时回来重做' : '已收录 $_notebookCount 道题 · 继续复习',
+              icon: Icons.menu_book_outlined,
+              accent: ManimColors.violet,
+              onTap: _openNotebook,
+            )),
             const SizedBox(height: 24),
             const Divider(height: 1, color: ManimColors.line),
             const SizedBox(height: 18),
-            _entrance(4, _buildSettingsSection()),
+            _entrance(5, _buildSettingsSection()),
           ],
         ),
       ),
@@ -346,14 +378,14 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                       const SizedBox(width: 7),
-                      Text(
+                      Flexible(child: Text(
                         title,
                         style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                           color: ManimColors.ink,
                         ),
-                      ),
+                      )),
                     ],
                   ),
                   const SizedBox(height: 3),
