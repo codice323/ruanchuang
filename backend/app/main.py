@@ -18,6 +18,7 @@ from app.validator import compute_theoretical_metrics, validate_and_repair_scene
 from app.presets import get_preset_scenes
 from app import motion
 from app.schemas import ExplainRequest, ExplainResponse, PhysicsSceneDSL
+from app.solution import ProblemSolution, solve_problem
 from app.vlm_service import (
     analyze_physics_problem,
     explain_parameter_change,
@@ -109,6 +110,51 @@ async def list_presets(include_extended: bool = False) -> list[PhysicsSceneDSL]:
     return list(scenes.values())
 
 
+async def _read_problem(image: Optional[UploadFile], hint_text: str) -> tuple[Optional[bytes], str]:
+    limit = 10 * 1024 * 1024
+    image_bytes = await image.read(limit + 1) if image is not None else None
+    if image_bytes is not None and len(image_bytes) > limit:
+        raise HTTPException(413, "请上传小于等于 10 MB 的图片")
+    if not image_bytes and not hint_text.strip():
+        raise HTTPException(422, "请上传题图或输入题目文字")
+    return image_bytes, _image_type(image_bytes) if image_bytes else "image/jpeg"
+
+
+@app.post("/api/v1/solve", response_model=ProblemSolution)
+async def solve(
+    response: Response,
+    image: Optional[UploadFile] = File(default=None),
+    hint_text: str = Form(default="", max_length=8000),
+    model_base_url: str = Form(default=""),
+    model_api_key: str = Form(default=""),
+    model_name: str = Form(default=""),
+) -> ProblemSolution:
+    """提交单道物理题的题图或文字，直接获取题干、分步解答和答案，无需创建实验。"""
+    started = time.perf_counter()
+    image_bytes, image_mime = await _read_problem(image, hint_text)
+
+    def operation():
+        return solve_problem(image_bytes=image_bytes, image_mime=image_mime, hint_text=hint_text,
+                             model_base_url=model_base_url, model_api_key=model_api_key, model_name=model_name)
+
+    if any((model_base_url, model_api_key, model_name)):
+        solution = await operation()
+    else:
+        key = ("solve", hashlib.sha256(image_bytes or b"").digest(), hint_text)
+        solution = await _run_once(key, operation, response)
+    _timing(response, started)
+    if solution is None:
+        source = result_source.get()
+        code, message = {
+            "unconfigured": (503, "未配置在线解题模型，请检查服务端模型设置。"),
+            "unreadable": (422, "请保留一道清晰完整的物理题，包括图中标注和所求问题。"),
+            "invalid_response": (502, "模型没有返回完整的解答过程，请重试。"),
+        }.get(source, (502, "解题服务暂时无法处理本题，请检查模型设置或稍后重试。"))
+        raise HTTPException(code, message, headers={"X-PhysSnap-Source": source,
+                                                   "Server-Timing": response.headers["Server-Timing"]})
+    return solution
+
+
 @app.post("/api/v1/analyze", response_model=PhysicsSceneDSL)
 async def analyze_problem(
     response: Response,
@@ -121,13 +167,7 @@ async def analyze_problem(
 ) -> PhysicsSceneDSL:
     """上传物理题目图片或文字描述，返回标准化物理仿真场景 DSL（可携带请求级模型配置覆盖）"""
     started = time.perf_counter()
-    limit = 10 * 1024 * 1024
-    image_bytes = await image.read(limit + 1) if image is not None else None
-    if image_bytes is not None and len(image_bytes) > limit:
-        raise HTTPException(413, "请上传小于等于 10 MB 的图片")
-    if not image_bytes and not hint_text.strip():
-        raise HTTPException(422, "请上传题图或输入题目文字")
-    image_mime = _image_type(image_bytes) if image_bytes else "image/jpeg"
+    image_bytes, image_mime = await _read_problem(image, hint_text)
     options = dict(
         image_bytes=image_bytes,
         image_mime=image_mime,
@@ -160,8 +200,8 @@ def _timing(response: Response, started: float):
                             headers={"X-PhysSnap-Source": source,
                                      "Server-Timing": response.headers["Server-Timing"]})
     if source in ("timeout", "connection"):
-        message = ("在线识图超时，未能生成场景。请稍后重试，无需重新裁图。" if source == "timeout"
-                   else "连接在线识图服务失败。请检查网络后重试。")
+        message = ("在线请求超时，请稍后重试，无需重新裁图。" if source == "timeout"
+                   else "连接在线模型服务失败。请检查网络后重试。")
         raise HTTPException(504 if source == "timeout" else 503, message,
                             headers={"X-PhysSnap-Source": source,
                                      "Server-Timing": response.headers["Server-Timing"]})
