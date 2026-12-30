@@ -76,11 +76,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openSnapFlow() async {
     final result = await showModalBottomSheet<SnapProblemResult>(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: ManimColors.bg,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
       builder: (_) => SnapProblemSheet(
-        apiService: PhysSnapApiService(baseUrl: AppSettings.backendUrl),
+        baseUrl: AppSettings.backendUrl,
         initialCategory: 'inclined_plane',
       ),
     );

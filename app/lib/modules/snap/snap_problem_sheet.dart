@@ -1,28 +1,35 @@
 import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/physics_scene.dart';
 import '../../core/services/api_service.dart';
 import '../../core/theme/manim_theme.dart';
-import '../simulation/presets/preset_scenes.dart';
+import '../lab_ui/widgets/studio_navigation.dart';
+import '../simulation/simulation_port.dart';
+import 'problem_crop_page.dart';
 
 class SnapProblemResult {
   final PhysicsSceneDSL scene;
   final String hint;
   final Uint8List? image;
 
-  const SnapProblemResult({required this.scene, required this.hint, this.image});
+  const SnapProblemResult({
+    required this.scene,
+    required this.hint,
+    this.image,
+  });
 }
 
 class SnapProblemSheet extends StatefulWidget {
-  final PhysSnapApiService apiService;
+  final String baseUrl;
   final String initialCategory;
 
   const SnapProblemSheet({
     super.key,
-    required this.apiService,
+    required this.baseUrl,
     required this.initialCategory,
   });
 
@@ -31,290 +38,440 @@ class SnapProblemSheet extends StatefulWidget {
 }
 
 class _SnapProblemSheetState extends State<SnapProblemSheet> {
-  final TextEditingController _hintController = TextEditingController();
-  final ImagePicker _picker = ImagePicker();
+  final _hint = TextEditingController();
+  final _picker = ImagePicker();
 
-  Uint8List? _imageBytes;
-  String? _fileName;
-  late String _fallbackCategory;
-  bool _submitting = false;
+  ProblemCropResult? _image;
+  http.Client? _recognition;
+  late String _fallbackCategory = widget.initialCategory;
+  bool _picking = false;
+  bool _confirming = false;
   String? _error;
 
-  @override
-  void initState() {
-    super.initState();
-    _fallbackCategory = widget.initialCategory;
-  }
+  bool get _busy => _picking || _recognition != null || _confirming;
+  bool get _canSubmit =>
+      !_busy && (_image != null || _hint.text.trim().isNotEmpty);
 
   @override
   void dispose() {
-    _hintController.dispose();
+    _recognition?.close();
+    _hint.dispose();
     super.dispose();
   }
 
-  Future<void> _pickImage(ImageSource source) async {
-    try {
-      final picked = await _picker.pickImage(
-        source: source,
-        maxWidth: 1600,
-        imageQuality: 85,
-      );
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-      if (!mounted) return;
-      setState(() {
-        _imageBytes = bytes;
-        _fileName = picked.name;
-        _error = null;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = '打开相机/相册失败：$e';
-      });
-    }
+  Future<Uint8List?> _pick(ImageSource source) async {
+    final image = await _picker.pickImage(source: source);
+    return image?.readAsBytes();
   }
 
-  Future<void> _submit() async {
+  Future<void> _editImage([ImageSource? source]) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
     setState(() {
-      _submitting = true;
+      _picking = true;
       _error = null;
     });
     try {
-      final hint = _hintController.text.trim();
-      final image = _imageBytes;
-      final scene = await widget.apiService.analyzeProblem(
-        imageBytes: image,
-        fileName: _fileName,
+      final original = source == null ? _image?.original : await _pick(source);
+      if (!mounted ||
+          original == null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final result = await Navigator.of(context).push<ProblemCropResult>(
+        MaterialPageRoute(
+          builder: (_) => ProblemCropPage(
+            original: original,
+            initialCrop: source == null
+                ? _image!.cropped.crop
+                : const ProblemCrop(),
+            pickImage: _pick,
+          ),
+        ),
+      );
+      if (mounted && result != null) setState(() => _image = result);
+    } catch (_) {
+      if (mounted) setState(() => _error = '打开相机或相册失败，请重试');
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  void _cancelRecognition() {
+    final client = _recognition;
+    if (client == null) return;
+    setState(() => _recognition = null);
+    client.close();
+  }
+
+  Future<void> _submit() async {
+    if (!_canSubmit) return;
+    FocusScope.of(context).unfocus();
+    final hint = _hint.text.trim();
+    final selected = _image;
+    final client = http.Client();
+    setState(() {
+      _recognition = client;
+      _error = null;
+    });
+
+    PhysicsSceneDSL? scene;
+    try {
+      final service = PhysSnapApiService(
+        baseUrl: widget.baseUrl,
+        client: client,
+      );
+      scene = await service.analyzeProblem(
+        imageBytes: selected?.cropped.bytes,
+        fileName: selected == null ? null : 'problem-crop.png',
         hintText: hint,
         fallbackCategory: _fallbackCategory,
       );
-      if (!mounted) return;
-      Navigator.of(context).pop(SnapProblemResult(scene: scene, hint: hint, image: image));
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _submitting = false;
-        _error = '建模失败：$e';
-      });
+    } catch (_) {
+      if (mounted && _recognition == client) {
+        setState(() => _error = '识别失败，图片和题干已保留，请重试');
+      }
+    } finally {
+      if (_recognition == client) client.close();
+    }
+
+    if (!mounted || _recognition != client) return;
+    setState(() {
+      _recognition = null;
+      _confirming = scene != null;
+    });
+    if (scene == null) return;
+    final result = scene;
+    final decision = await Navigator.of(context).push<_RecognitionAction>(
+      MaterialPageRoute(
+        builder: (_) =>
+            _RecognitionPage(scene: result, cropped: selected?.cropped.bytes),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _confirming = false);
+    switch (decision) {
+      case _RecognitionAction.retry:
+        await _submit();
+      case _RecognitionAction.enter:
+        Navigator.of(context).pop(
+          SnapProblemResult(
+            scene: result,
+            hint: hint,
+            image: selected?.original,
+          ),
+        );
+      case null:
+        break;
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    return Container(
-      decoration: const BoxDecoration(
-        color: ManimColors.bg,
-        border: Border(top: BorderSide(color: ManimColors.line)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 18, 20, 22 + bottomInset),
+  Widget build(BuildContext context) => PopScope(
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) return;
+      _recognition?.close();
+      _recognition = null;
+    },
+    child: _buildForm(context),
+  );
+
+  Widget _buildForm(BuildContext context) {
+    final image = _image;
+    return SafeArea(
+      top: false,
       child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          14,
+          20,
+          18 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'VLM SCENE COMPILER',
-                        style: TextStyle(
-                          fontSize: 10,
-                          letterSpacing: 2.2,
-                          fontWeight: FontWeight.w600,
-                          color: ManimColors.teal,
-                        ),
-                      ),
-                      SizedBox(height: 4),
-                      Text(
-                        '拍题物理建模',
-                        style: TextStyle(
-                          fontFamily: 'serif',
-                          fontSize: 22,
-                          color: ManimColors.ink,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    '拍题物理建模',
+                    style: TextStyle(
+                      fontFamily: 'serif',
+                      fontSize: 22,
+                      color: ManimColors.ink,
+                    ),
                   ),
                 ),
                 IconButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close, color: ManimColors.muted, size: 20),
+                  tooltip: '关闭拍题',
+                  onPressed: () {
+                    _cancelRecognition();
+                    Navigator.of(context).pop();
+                  },
+                  icon: const Icon(Icons.close, size: 20),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            const Text(
-              '拍摄课本或试卷物理题，或直接输入题干条件。后端将通过 Qwen3-VL 编译为标准化 PhysicsSceneDSL，经自愈校验后在本地 60fps 引擎中运行。',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: ManimColors.muted,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
+            Wrap(
+              spacing: 8,
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: ManimColors.ink,
-                      side: const BorderSide(color: ManimColors.line),
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(ManimTheme.radius),
-                      ),
-                    ),
-                    onPressed: _submitting ? null : () => _pickImage(ImageSource.camera),
-                    icon: const Icon(Icons.camera_alt_outlined, size: 17, color: ManimColors.teal),
-                    label: const Text('拍照识题', style: TextStyle(fontSize: 13)),
-                  ),
+                OutlinedButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () => _editImage(ImageSource.camera),
+                  icon: const Icon(Icons.camera_alt_outlined, size: 17),
+                  label: Text(image == null ? '拍照识题' : '重新拍摄'),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: ManimColors.ink,
-                      side: const BorderSide(color: ManimColors.line),
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(ManimTheme.radius),
-                      ),
-                    ),
-                    onPressed: _submitting ? null : () => _pickImage(ImageSource.gallery),
-                    icon: const Icon(Icons.photo_library_outlined, size: 17, color: ManimColors.gold),
-                    label: const Text('从相册选图', style: TextStyle(fontSize: 13)),
-                  ),
+                OutlinedButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () => _editImage(ImageSource.gallery),
+                  icon: const Icon(Icons.photo_library_outlined, size: 17),
+                  label: Text(image == null ? '从相册选图' : '替换图片'),
                 ),
               ],
             ),
-            if (_imageBytes != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                decoration: BoxDecoration(
-                  border: Border.all(color: ManimColors.line),
-                  borderRadius: BorderRadius.circular(ManimTheme.radius),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(ManimTheme.radius),
-                  child: Stack(
-                    children: [
-                      Image.memory(
-                        _imageBytes!,
-                        height: 140,
-                        width: double.infinity,
-                        fit: BoxFit.cover,
-                      ),
-                      Positioned(
-                        right: 6,
-                        top: 6,
-                        child: InkWell(
-                          onTap: () => setState(() => _imageBytes = null),
-                          child: Container(
-                            padding: const EdgeInsets.all(4),
-                            decoration: BoxDecoration(
-                              color: ManimColors.bg.withValues(alpha: 0.8),
-                              border: Border.all(color: ManimColors.line),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                            child: const Icon(Icons.close, size: 15, color: ManimColors.ink),
-                          ),
-                        ),
-                      ),
-                    ],
+            if (image != null) ...[
+              const SizedBox(height: 8),
+              _ImagePreview(bytes: image.cropped.bytes, enabled: !_busy),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: _busy ? null : _editImage,
+                    child: const Text('再次裁剪'),
                   ),
-                ),
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                            _image = null;
+                            _error = null;
+                          }),
+                    child: const Text('删除图片'),
+                  ),
+                ],
               ),
             ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             TextField(
-              controller: _hintController,
+              controller: _hint,
+              readOnly: _busy,
               maxLines: 3,
+              onChanged: (_) => setState(() {}),
               style: const TextStyle(color: ManimColors.ink, fontSize: 13),
               decoration: const InputDecoration(
                 labelText: '题目文字描述 / 补充条件（可选）',
-                hintText: '例如：质量为 4kg 的木块放在倾角 37° 的粗糙斜面上，动摩擦因数 0.3...',
+                hintText: '例如：质量为 4 kg 的木块放在倾角 37° 的粗糙斜面上',
               ),
             ),
-            const SizedBox(height: 14),
-            const Text(
-              'OFFLINE FALLBACK TEMPLATE · 兜底实验类别',
-              style: TextStyle(
-                fontSize: 9.5,
-                letterSpacing: 1.5,
-                color: ManimColors.muted,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: kCategoryLabels.entries.map((entry) {
-                final selected = _fallbackCategory == entry.key;
-                return InkWell(
-                  onTap: _submitting
-                      ? null
-                      : () => setState(() => _fallbackCategory = entry.key),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: selected ? ManimColors.activeSurface : Colors.transparent,
-                      border: Border.all(
-                        color: selected ? ManimColors.activeBorder : ManimColors.line,
-                      ),
-                      borderRadius: BorderRadius.circular(ManimTheme.radius),
-                    ),
-                    child: Text(
-                      entry.value,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: selected ? ManimColors.teal : ManimColors.muted,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                      ),
-                    ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _fallbackCategory,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '离线模板类别'),
+              items: [
+                if (!kCategoryLabels.containsKey(_fallbackCategory))
+                  DropdownMenuItem(
+                    value: _fallbackCategory,
+                    child: Text(_fallbackCategory),
                   ),
-                );
-              }).toList(),
+                for (final item in kCategoryLabels.entries)
+                  DropdownMenuItem(value: item.key, child: Text(item.value)),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (category) {
+                      if (category != null) {
+                        setState(() => _fallbackCategory = category);
+                      }
+                    },
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                style: const TextStyle(color: ManimColors.coral, fontSize: 12),
+            if (_error case final error?)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  error,
+                  style: const TextStyle(color: ManimColors.coral),
+                ),
               ),
-            ],
-            const SizedBox(height: 18),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: ManimColors.gold,
-                foregroundColor: ManimColors.bg,
-                side: BorderSide.none,
-                padding: const EdgeInsets.symmetric(vertical: 13),
+            const SizedBox(height: 12),
+            if (_recognition != null) ...[
+              const LinearProgressIndicator(),
+              const SizedBox(height: 8),
+              const Text('正在识别并生成实验场景…'),
+              TextButton(
+                onPressed: _cancelRecognition,
+                child: const Text('取消识别'),
               ),
-              onPressed: _submitting ? null : _submit,
-              icon: _submitting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: ManimColors.bg,
-                      ),
-                    )
-                  : const Icon(Icons.auto_awesome, size: 17),
-              label: Text(
-                _submitting ? '正在编译物理场景 DSL...' : '生成可交互物理仿真',
-                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+            ] else
+              FilledButton.icon(
+                onPressed: _canSubmit ? _submit : null,
+                icon: const Icon(Icons.auto_awesome, size: 17),
+                label: Text(_error == null ? '生成可交互物理仿真' : '重试识别'),
               ),
-            ),
           ],
         ),
       ),
     );
   }
+}
+
+enum _RecognitionAction { retry, enter }
+
+class _RecognitionPage extends StatelessWidget {
+  final PhysicsSceneDSL scene;
+  final Uint8List? cropped;
+
+  const _RecognitionPage({required this.scene, required this.cropped});
+
+  bool get _offline => scene.validationNotes.any(
+    (note) => note.contains('离线') && note.contains('模板'),
+  );
+
+  List<({String label, String value})> get _parameters {
+    if (scene.engine == 'circuit_js') {
+      final circuit = CircuitEngine(scene.circuitNetlist);
+      return [
+        for (final source in circuit.voltageSources)
+          (label: '${source.id} 电压', value: '${source.value} V'),
+        for (final resistor in circuit.resistors)
+          (label: '${resistor.id} 电阻', value: '${resistor.value} Ω'),
+        for (final item in circuit.switches)
+          (label: '${item.id} 开关', value: item.isClosed ? '闭合' : '断开'),
+      ];
+    }
+    return [
+      if (scene.controls.isEmpty)
+        (label: '重力加速度', value: '${scene.world.gravity} m/s²'),
+      for (final parameter in scene.controls)
+        (
+          label: parameter.label,
+          value: '${parameter.currentValue} ${parameter.unit}'.trimRight(),
+        ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: ManimColors.bg,
+    appBar: StudioAppBar(subtitle: '确认识别结果'),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+        children: [
+          if (_offline)
+            const Text(
+              '离线模板，请核对参数。当前配置来自本地模板。',
+              style: TextStyle(color: ManimColors.gold),
+            ),
+          Text(
+            kCategoryLabels[scene.category] ?? scene.category,
+            style: const TextStyle(color: ManimColors.teal),
+          ),
+          Text(
+            scene.title,
+            style: const TextStyle(
+              fontFamily: 'serif',
+              fontSize: 22,
+              color: ManimColors.ink,
+            ),
+          ),
+          if (cropped case final bytes?) ...[
+            const SizedBox(height: 12),
+            _ImagePreview(bytes: bytes),
+          ],
+          if (scene.problemSummary.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              _offline ? '模板说明' : '题目摘要',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            Text(scene.problemSummary),
+          ],
+          const SizedBox(height: 14),
+          const Text('关键物理参数', style: TextStyle(fontWeight: FontWeight.w600)),
+          for (final parameter in _parameters)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(parameter.label),
+              trailing: Text(
+                parameter.value,
+                style: const TextStyle(color: ManimColors.gold),
+              ),
+            ),
+        ],
+      ),
+    ),
+    bottomNavigationBar: SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+        child: Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () =>
+                    Navigator.pop(context, _RecognitionAction.retry),
+                child: const Text('重新识别'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: FilledButton(
+                onPressed: () =>
+                    Navigator.pop(context, _RecognitionAction.enter),
+                child: const Text('进入实验'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _ImagePreview extends StatelessWidget {
+  final Uint8List bytes;
+  final bool enabled;
+
+  const _ImagePreview({required this.bytes, this.enabled = true});
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: ManimColors.surface,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(ManimTheme.radius),
+      side: const BorderSide(color: ManimColors.line),
+    ),
+    child: InkWell(
+      onTap: enabled
+          ? () => showDialog<void>(
+              context: context,
+              builder: (_) => Dialog(
+                child: InteractiveViewer(
+                  minScale: 1,
+                  maxScale: 5,
+                  child: Image.memory(bytes, fit: BoxFit.contain),
+                ),
+              ),
+            )
+          : null,
+      child: SizedBox(
+        height: 128,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.memory(bytes, fit: BoxFit.contain, semanticLabel: '裁剪后的题目图片'),
+            const Positioned(
+              right: 8,
+              bottom: 8,
+              child: Icon(Icons.zoom_in, color: ManimColors.gold),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

@@ -12,6 +12,7 @@ import '../notebook/notebook_store.dart';
 import '../simulation/simulation_port.dart';
 import '../snap/snap_problem_sheet.dart';
 import '../tutor/tutor_slot.dart';
+import 'widgets/lab_viewport.dart';
 import 'widgets/studio_navigation.dart';
 import 'widgets/telemetry_chart.dart';
 
@@ -70,6 +71,8 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
 
   bool get _hasUnsavedExperiment =>
       _question != null && _question!.matching(_currentConfig) == null;
+
+  var _viewportKey = GlobalKey<LabViewportState>();
 
   bool get _isCircuit => _activeScene.engine == 'circuit_js';
 
@@ -177,6 +180,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
     setState(() {
       _setPlaying(false);
       _activeScene = scene;
+      _viewportKey = GlobalKey<LabViewportState>();
       _question = null;
       _source = source;
       _replayConfig = null;
@@ -460,13 +464,14 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
     if (!await _confirmLeave() || !mounted) return;
     final result = await showModalBottomSheet<SnapProblemResult>(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: ManimColors.bg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.zero,
       ),
       builder: (_) => SnapProblemSheet(
-        apiService: _api,
+        baseUrl: _api.baseUrl,
         initialCategory: _activeScene.category,
       ),
     );
@@ -779,23 +784,38 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                       child: Stack(
                         children: [
                           Positioned.fill(
-                            child: _isCircuit
-                                ? CircuitCanvas(
-                                    engine: _circuitEngine,
-                                    repaint: _frameNotifier,
-                                    onSwitchToggled: _toggleCircuitSwitch,
-                                  )
-                                : AbsorbPointer(
-                                    absorbing: !isPlaying,
-                                    child: MechanicsCanvas(
-                                      engine: _mechanicsEngine,
+                            child: LabViewport(
+                              key: _viewportKey,
+                              showDragHint: !_isCircuit && isPlaying,
+                              onMultitouchStart: () {
+                                if (!_isCircuit) {
+                                  _mechanicsEngine.endDrag();
+                                  _onMechanicsInteraction();
+                                }
+                              },
+                              child: _isCircuit
+                                  ? CircuitCanvas(
+                                      engine: _circuitEngine,
                                       repaint: _frameNotifier,
-                                      showVectors: _showVectors,
-                                      showDecomposition: _showDecomposition,
-                                      showTrails: _showTrails,
-                                      onInteractionChanged: _onMechanicsInteraction,
+                                      onSwitchToggled: (id) {
+                                        final viewport = _viewportKey.currentState;
+                                        if (viewport?.isNavigating ?? false) return;
+                                        viewport?.markContentTap();
+                                        _toggleCircuitSwitch(id);
+                                      },
+                                    )
+                                  : AbsorbPointer(
+                                      absorbing: !isPlaying,
+                                      child: MechanicsCanvas(
+                                        engine: _mechanicsEngine,
+                                        repaint: _frameNotifier,
+                                        showVectors: _showVectors,
+                                        showDecomposition: _showDecomposition,
+                                        showTrails: _showTrails,
+                                        onInteractionChanged: _onMechanicsInteraction,
+                                      ),
                                     ),
-                                  ),
+                            ),
                           ),
                           // Stage top chrome: ● LIVE indicator + inline minimal controls
                           Positioned(
@@ -892,20 +912,6 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                               ],
                             ),
                           ),
-                          // Bottom-right drag hint for mechanics
-                          if (!_isCircuit && isPlaying)
-                            const Positioned(
-                              right: 12,
-                              bottom: 7,
-                              child: Text(
-                                'DRAG OBJECTS · 手指拖拽交互',
-                                style: TextStyle(
-                                  fontSize: 8.5,
-                                  letterSpacing: 1.0,
-                                  color: ManimColors.muted,
-                                ),
-                              ),
-                            ),
                         ],
                       ),
                     ),

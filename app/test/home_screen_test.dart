@@ -57,19 +57,31 @@ void main() {
     expect(find.text('拍题物理建模'), findsOneWidget);
     expect(find.text('拍题 · 功能规划中'), findsNothing);
 
-    await tester.ensureVisible(
-        find.text('生成可交互物理仿真'));
-    await tester.pumpAndSettle();
     // Pulley hint -> offline fallback resolves the pulley preset
-    // (test-network returns 400), which must become LabScreen's initial scene.
+    // (test-network returns 400). The result requires explicit confirmation.
     await tester.enterText(
       find.widgetWithText(
           TextField, '题目文字描述 / 补充条件（可选）'),
       '轻质绳跨过定滑轮，两端分别挂 2kg 和 3kg 的物块',
     );
+    await tester.ensureVisible(find.text('生成可交互物理仿真'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('生成可交互物理仿真'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.text('确认识别结果'), findsOneWidget);
+    expect(find.textContaining('离线模板，请核对参数'), findsOneWidget);
+    expect(find.byType(LabScreen), findsNothing);
+    expect(find.text('定滑轮双物块连接体实验'), findsOneWidget);
+
+    await tester.tap(find.text('进入实验'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.byType(LabScreen), findsOneWidget);
+    expect(find.text('开始'), findsOneWidget);
+    expect(find.text('0.0 s'), findsOneWidget);
     expect(find.text('定滑轮双物块连接体实验'), findsOneWidget);
 
     await tester.pageBack();
