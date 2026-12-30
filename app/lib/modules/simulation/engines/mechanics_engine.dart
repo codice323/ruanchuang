@@ -769,6 +769,87 @@ class MechanicsEngine {
     }
   }
 
+  /// Tests whether [worldPoint] hits any physics body in the world.
+  ///
+  /// Dynamic bodies are checked before static bodies so a movable object
+  /// resting on a ramp or floor takes priority. Set [includeStatic] to `false`
+  /// to query only draggable dynamic bodies. [touchPadding] expands hit testing
+  /// outward from exact fixture geometry in world meters.
+  String? hitTestBody(
+    Vector2 worldPoint, {
+    bool includeStatic = true,
+    double touchPadding = 0.0,
+  }) {
+    // 1. Exact fixture containment: dynamic bodies first, then static bodies
+    for (final entry in _bodies.entries) {
+      final body = entry.value;
+      if (body.bodyType != BodyType.dynamic) continue;
+      for (final fixture in body.fixtures) {
+        if (fixture.testPoint(worldPoint)) return entry.key;
+      }
+    }
+    if (includeStatic) {
+      for (final entry in _bodies.entries) {
+        final body = entry.value;
+        if (body.bodyType == BodyType.dynamic) continue;
+        for (final fixture in body.fixtures) {
+          if (fixture.testPoint(worldPoint)) return entry.key;
+        }
+      }
+    }
+
+    if (touchPadding <= 0.0) return null;
+
+    // 2. Nearest fixture edge within [touchPadding] meters (dynamic preferred)
+    String? bestId;
+    double bestDist = touchPadding;
+    for (final passDynamic in [true, false]) {
+      if (!passDynamic && !includeStatic) break;
+      for (final entry in _bodies.entries) {
+        final body = entry.value;
+        final isDyn = body.bodyType == BodyType.dynamic;
+        if (isDyn != passDynamic) continue;
+        final d = _distanceToBody(body, worldPoint);
+        if (d <= bestDist) {
+          bestDist = d;
+          bestId = entry.key;
+        }
+      }
+      if (bestId != null) return bestId;
+    }
+    return bestId;
+  }
+
+  double _distanceToBody(Body body, Vector2 worldPoint) {
+    double minDist = double.infinity;
+    for (final fixture in body.fixtures) {
+      if (fixture.testPoint(worldPoint)) return 0.0;
+      final shape = fixture.shape;
+      if (shape is CircleShape) {
+        final d = math.max(0.0, (body.position - worldPoint).length - shape.radius);
+        if (d < minDist) minDist = d;
+      } else if (shape is PolygonShape && shape.vertices.isNotEmpty) {
+        final verts = shape.vertices;
+        for (var i = 0; i < verts.length; i++) {
+          final a = body.worldPoint(verts[i]);
+          final b = body.worldPoint(verts[(i + 1) % verts.length]);
+          final d = _pointToSegmentDistance(worldPoint, a, b);
+          if (d < minDist) minDist = d;
+        }
+      }
+    }
+    return minDist;
+  }
+
+  double _pointToSegmentDistance(Vector2 p, Vector2 a, Vector2 b) {
+    final ab = b - a;
+    final lenSq = ab.length2;
+    if (lenSq < 1e-8) return (p - a).length;
+    final t = ((p - a).dot(ab) / lenSq).clamp(0.0, 1.0);
+    final proj = a + ab * t;
+    return (p - proj).length;
+  }
+
   // --- Interactive Touch Dragging via Box2D MouseJoint & Lever Arm Sliding ---
 
   bool startDrag(Vector2 worldPoint) {

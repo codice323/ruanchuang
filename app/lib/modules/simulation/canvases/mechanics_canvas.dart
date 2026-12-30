@@ -13,6 +13,11 @@ class MechanicsCanvas extends StatelessWidget {
   final bool showVectors;
   final bool showDecomposition;
   final bool showTrails;
+
+  /// When `false`, fixed screen-space overlays (scale bar, vector legend,
+  /// ghost baseline badge, lever/collision HUD) are omitted so an outer
+  /// zoom/pan container can render [MechanicsOverlay] as a fixed sibling layer.
+  final bool showOverlay;
   final VoidCallback onInteractionChanged;
 
   const MechanicsCanvas({
@@ -22,19 +27,78 @@ class MechanicsCanvas extends StatelessWidget {
     required this.showVectors,
     this.showDecomposition = true,
     required this.showTrails,
+    this.showOverlay = true,
     required this.onInteractionChanged,
   });
 
-  /// Compute world-to-screen transform so all 5 mechanics presets fit comfortably.
-  _ViewportTransform _computeTransform(Size size) {
-    const worldSpanX = 10.6;
-    const worldSpanY = 7.8;
-    final scale = math.min(size.width / worldSpanX, size.height / worldSpanY);
-    final centerYOffset = engine.scene.category == 'pulley' ? 0.56 : 0.54;
+  static const double _worldSpanX = 10.6;
+  static const double _worldSpanY = 7.8;
+
+  /// Base pixels-per-meter at 1.0x zoom for a viewport of [size].
+  static double pixelsPerMeter(Size size) {
+    return math.min(size.width / _worldSpanX, size.height / _worldSpanY);
+  }
+
+  static _ViewportTransform _computeTransformForCategory(
+    Size size,
+    String category,
+  ) {
+    final scale = pixelsPerMeter(size);
+    final centerYOffset = category == 'pulley' ? 0.56 : 0.54;
     return _ViewportTransform(
       scale: scale,
       origin: Offset(size.width * 0.5, size.height * centerYOffset),
     );
+  }
+
+  /// Converts a point in unscaled canvas-local coordinates to Box2D world meters.
+  static Vector2 toWorld(
+    Offset localPosition,
+    Size canvasSize, {
+    required String category,
+  }) {
+    return _computeTransformForCategory(canvasSize, category)
+        .toWorld(localPosition);
+  }
+
+  /// Converts a point in Box2D world meters to unscaled canvas-local coordinates.
+  static Offset toScreen(
+    Vector2 worldPoint,
+    Size canvasSize, {
+    required String category,
+  }) {
+    return _computeTransformForCategory(canvasSize, category)
+        .toScreen(worldPoint);
+  }
+
+  /// Exact hit-test against drawn physics bodies at [localPosition] (in unscaled
+  /// canvas-local coordinates of a [canvasSize] viewport).
+  ///
+  /// Returns the hit body's `id` or `null` if [localPosition] is on empty space.
+  /// Pass [includeStatic] = `false` to test only draggable dynamic bodies.
+  static String? hitTestBody(
+    MechanicsEngine engine,
+    Offset localPosition,
+    Size canvasSize, {
+    bool includeStatic = true,
+    double touchPaddingPx = 0.0,
+  }) {
+    if (canvasSize.isEmpty) return null;
+    final transform =
+        _computeTransformForCategory(canvasSize, engine.scene.category);
+    if (transform.scale <= 0) return null;
+    final worldPoint = transform.toWorld(localPosition);
+    final paddingMeters = math.max(0.0, touchPaddingPx) / transform.scale;
+    return engine.hitTestBody(
+      worldPoint,
+      includeStatic: includeStatic,
+      touchPadding: paddingMeters,
+    );
+  }
+
+  /// Compute world-to-screen transform so all mechanics presets fit comfortably.
+  _ViewportTransform _computeTransform(Size size) {
+    return _computeTransformForCategory(size, engine.scene.category);
   }
 
   @override
@@ -77,10 +141,56 @@ class MechanicsCanvas extends StatelessWidget {
               showVectors: showVectors,
               showDecomposition: showDecomposition,
               showTrails: showTrails,
+              showOverlay: showOverlay,
             ),
           ),
         );
       },
+    );
+  }
+}
+
+/// Fixed screen-space overlay layer for [MechanicsCanvas] (scale bar, vector
+/// legend, ghost baseline badge, and lever/collision observatory HUD).
+///
+/// Mount inside an outer [Stack] above a zoomed/panned [MechanicsCanvas] with
+/// `showOverlay: false`, passing the live [zoomScale] (e.g. `1.0`..`5.0`) so
+/// the metric scale ruler stays physically accurate while fixed on screen.
+class MechanicsOverlay extends StatelessWidget {
+  final MechanicsEngine engine;
+  final Listenable? repaint;
+  final bool showVectors;
+  final bool showDecomposition;
+  final double zoomScale;
+  final double topInset;
+  final double bottomInset;
+
+  const MechanicsOverlay({
+    super.key,
+    required this.engine,
+    this.repaint,
+    required this.showVectors,
+    this.showDecomposition = true,
+    this.zoomScale = 1.0,
+    this.topInset = 31.0,
+    this.bottomInset = 0.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: CustomPaint(
+        size: Size.infinite,
+        painter: _MechanicsOverlayPainter(
+          engine: engine,
+          repaint: repaint,
+          showVectors: showVectors,
+          showDecomposition: showDecomposition,
+          zoomScale: zoomScale,
+          topInset: topInset,
+          bottomInset: bottomInset,
+        ),
+      ),
     );
   }
 }
@@ -112,6 +222,7 @@ class _MechanicsPainter extends CustomPainter {
   final bool showVectors;
   final bool showDecomposition;
   final bool showTrails;
+  final bool showOverlay;
   final List<Rect> _placedLabels = [];
   Size _canvasSize = Size.zero;
 
@@ -122,6 +233,7 @@ class _MechanicsPainter extends CustomPainter {
     required this.showVectors,
     required this.showDecomposition,
     required this.showTrails,
+    required this.showOverlay,
   });
 
   @override
@@ -183,26 +295,17 @@ class _MechanicsPainter extends CustomPainter {
       }
     }
 
-    // 8. Bottom-left editorial line-swatch legend (Math-To-Manim style)
-    if (showVectors) {
-      _drawVectorLegend(canvas, size);
-    }
-
-    // 9. Ghost baseline badge in top-left below LIVE PHYSICS chrome
-    double hudTopY = 31.0;
-    if (engine.ghostBaseline != null) {
-      _drawGhostBadge(canvas, engine.ghostBaseline!.label);
-      hudTopY = 56.0;
-    }
-
-    // 10. Scenario-specific observatory HUD (Lever L₁/L₂ torque, Collision p/Ek)
-    if (leverSnap != null) {
-      _drawLeverHud(canvas, leverSnap, topY: hudTopY);
-    } else {
-      final collisionMetrics = engine.getCollisionMetrics();
-      if (collisionMetrics != null) {
-        _drawCollisionHud(canvas, collisionMetrics, topY: hudTopY);
-      }
+    // 8-10. Fixed screen-space overlay (scale bar, legend, ghost badge, scenario HUD)
+    if (showOverlay) {
+      _MechanicsOverlayPainter.paintOverlay(
+        canvas,
+        size,
+        engine: engine,
+        showVectors: showVectors,
+        showDecomposition: showDecomposition,
+        zoomScale: 1.0,
+        leverSnap: leverSnap,
+      );
     }
   }
 
@@ -235,23 +338,6 @@ class _MechanicsPainter extends CustomPainter {
         y == 0 ? axisPaint : minorPaint,
       );
     }
-
-    // Minimal 1 m scale ruler in bottom-right above drag hint
-    final barEnd = Offset(size.width - 14, size.height - 26);
-    final barStart = Offset(barEnd.dx - transform.scale, size.height - 26);
-    final scalePaint = Paint()
-      ..color = ManimColors.muted.withValues(alpha: 0.7)
-      ..strokeWidth = 1.2;
-    canvas.drawLine(barStart, barEnd, scalePaint);
-    canvas.drawLine(barStart + const Offset(0, -3), barStart + const Offset(0, 3), scalePaint);
-    canvas.drawLine(barEnd + const Offset(0, -3), barEnd + const Offset(0, 3), scalePaint);
-    _drawText(
-      canvas,
-      '1 m',
-      Offset((barStart.dx + barEnd.dx) / 2, barStart.dy - 10),
-      color: ManimColors.muted,
-      fontSize: 9.5,
-    );
   }
 
   void _drawScenarioGuides(Canvas canvas, Size size) {
@@ -320,39 +406,6 @@ class _MechanicsPainter extends CustomPainter {
         Paint()..color = ManimColors.gold.withValues(alpha: 0.72),
       );
     }
-  }
-
-  void _drawGhostBadge(Canvas canvas, String label) {
-    final text = '┄ 对照: $label';
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: const TextStyle(
-          color: ManimColors.gold,
-          fontSize: 9.5,
-          fontWeight: FontWeight.w500,
-          letterSpacing: 0.3,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-
-    final rect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(12, 31, tp.width + 12, tp.height + 6),
-      const Radius.circular(2),
-    );
-    canvas.drawRRect(
-      rect,
-      Paint()..color = ManimColors.bg.withValues(alpha: 0.82),
-    );
-    canvas.drawRRect(
-      rect,
-      Paint()
-        ..color = ManimColors.gold.withValues(alpha: 0.45)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.9,
-    );
-    tp.paint(canvas, const Offset(18, 34));
   }
 
   /// Draws etched 0.5m scale ticks along the lever beam and live L₁ / L₂ brackets beneath it.
@@ -427,102 +480,6 @@ class _MechanicsPainter extends CustomPainter {
         'L₂=${lever.rightArmM.toStringAsFixed(2)}m',
         ManimColors.gold,
       );
-    }
-  }
-
-  void _drawLeverHud(
-    Canvas canvas,
-    LeverArmSnapshot lever, {
-    required double topY,
-  }) {
-    final balanceTag = lever.isBalanced ? ' · ✓ 平衡' : '';
-    final line1 =
-        'L₁=${lever.leftArmM.toStringAsFixed(2)}m (τ₁=${lever.leftTorqueNm.toStringAsFixed(1)}N·m)  vs  '
-        'L₂=${lever.rightArmM.toStringAsFixed(2)}m (τ₂=${lever.rightTorqueNm.toStringAsFixed(1)}N·m)$balanceTag';
-    final line2 = lever.slidingWeightId != null
-        ? '正在调节力臂 · 松手后按当前力矩转动'
-        : '↔ 左右拖动砝码可实时调节力臂';
-
-    _drawObservatoryHudCard(
-      canvas,
-      topY: topY,
-      borderColor: lever.isBalanced ? ManimColors.teal : ManimColors.gold,
-      lines: [
-        (line1, lever.isBalanced ? ManimColors.teal : ManimColors.ink),
-        (line2, lever.slidingWeightId != null ? ManimColors.gold : ManimColors.muted),
-      ],
-    );
-  }
-
-  void _drawCollisionHud(
-    Canvas canvas,
-    CollisionMetrics m, {
-    required double topY,
-  }) {
-    final line1 =
-        '总动量 p = ${m.currentMomentum.toStringAsFixed(2)} kg·m/s  (初 p₀=${m.initialMomentum.toStringAsFixed(1)})';
-    final hasLoss = m.energyLossPct >= 5.0;
-    final line2 =
-        '总动能 Ek = ${m.currentKineticEnergy.toStringAsFixed(1)} J  (ΔEk=${m.energyLossJ.toStringAsFixed(1)}J · 损失 ${m.energyLossPct.toStringAsFixed(0)}%)';
-
-    _drawObservatoryHudCard(
-      canvas,
-      topY: topY,
-      borderColor: hasLoss ? ManimColors.coral : ManimColors.teal,
-      lines: [
-        (line1, ManimColors.teal),
-        (line2, hasLoss ? ManimColors.coral : ManimColors.gold),
-      ],
-    );
-  }
-
-  void _drawObservatoryHudCard(
-    Canvas canvas, {
-    required double topY,
-    required Color borderColor,
-    required List<(String, Color)> lines,
-  }) {
-    final painters = <TextPainter>[];
-    double maxW = 0.0;
-    double totalH = 0.0;
-    for (var i = 0; i < lines.length; i++) {
-      final tp = TextPainter(
-        text: TextSpan(
-          text: lines[i].$1,
-          style: TextStyle(
-            color: lines[i].$2,
-            fontSize: i == 0 ? 9.5 : 8.8,
-            fontWeight: i == 0 ? FontWeight.w600 : FontWeight.w500,
-            letterSpacing: 0.25,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: math.max(120.0, _canvasSize.width - 36.0));
-      painters.add(tp);
-      maxW = math.max(maxW, tp.width);
-      totalH += tp.height + (i > 0 ? 3.0 : 0.0);
-    }
-
-    final rect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(12, topY, maxW + 14, totalH + 10),
-      const Radius.circular(3),
-    );
-    canvas.drawRRect(
-      rect,
-      Paint()..color = ManimColors.bg.withValues(alpha: 0.86),
-    );
-    canvas.drawRRect(
-      rect,
-      Paint()
-        ..color = borderColor.withValues(alpha: 0.45)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.9,
-    );
-
-    double y = topY + 5;
-    for (final tp in painters) {
-      tp.paint(canvas, Offset(19, y));
-      y += tp.height + 3.0;
     }
   }
 
@@ -1020,42 +977,6 @@ class _MechanicsPainter extends CustomPainter {
     );
   }
 
-  /// Math-To-Manim `.legend` style: minimal horizontal 12px line swatches at bottom-left.
-  void _drawVectorLegend(Canvas canvas, Size size) {
-    final items = <(String, Color)>[
-      ('重力 G', ManimColors.gold),
-      ('合力 F', ManimColors.violet),
-      ('速度 v', ManimColors.teal),
-      if (showDecomposition && engine.scene.category == 'inclined_plane')
-        ('摩擦 f', ManimColors.coral),
-    ];
-    double x = 12.0;
-    final y = size.height - 14.0;
-    for (final item in items) {
-      canvas.drawLine(
-        Offset(x, y),
-        Offset(x + 10, y),
-        Paint()
-          ..color = item.$2
-          ..strokeWidth = 2.0,
-      );
-      final tp = TextPainter(
-        text: TextSpan(
-          text: item.$1,
-          style: TextStyle(
-            color: item.$2,
-            fontSize: 9.5,
-            fontWeight: FontWeight.w500,
-            letterSpacing: 0.3,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      tp.paint(canvas, Offset(x + 13, y - tp.height / 2));
-      x += tp.width + 22;
-    }
-  }
-
   void _drawText(
     Canvas canvas,
     String text,
@@ -1155,4 +1076,329 @@ class _MechanicsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _MechanicsPainter oldDelegate) => true;
+}
+
+class _MechanicsOverlayPainter extends CustomPainter {
+  final MechanicsEngine engine;
+  final bool showVectors;
+  final bool showDecomposition;
+  final double zoomScale;
+  final double topInset;
+  final double bottomInset;
+
+  _MechanicsOverlayPainter({
+    required this.engine,
+    super.repaint,
+    required this.showVectors,
+    required this.showDecomposition,
+    required this.zoomScale,
+    required this.topInset,
+    required this.bottomInset,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    paintOverlay(
+      canvas,
+      size,
+      engine: engine,
+      showVectors: showVectors,
+      showDecomposition: showDecomposition,
+      zoomScale: zoomScale,
+      topInset: topInset,
+      bottomInset: bottomInset,
+    );
+  }
+
+  static void paintOverlay(
+    Canvas canvas,
+    Size size, {
+    required MechanicsEngine engine,
+    required bool showVectors,
+    required bool showDecomposition,
+    required double zoomScale,
+    double topInset = 31.0,
+    double bottomInset = 0.0,
+    LeverArmSnapshot? leverSnap,
+  }) {
+    if (size.isEmpty) return;
+
+    // 1. Adaptive metric scale ruler at bottom-right
+    _drawScaleBar(canvas, size, zoomScale: zoomScale, bottomInset: bottomInset);
+
+    // 2. Editorial line-swatch vector legend at bottom-left
+    if (showVectors) {
+      _drawVectorLegend(
+        canvas,
+        size,
+        engine: engine,
+        showDecomposition: showDecomposition,
+        bottomInset: bottomInset,
+      );
+    }
+
+    // 3. Ghost baseline badge at top-left below LIVE PHYSICS chrome
+    double hudTopY = topInset;
+    if (engine.ghostBaseline != null) {
+      _drawGhostBadge(canvas, engine.ghostBaseline!.label, topY: hudTopY);
+      hudTopY += 25.0;
+    }
+
+    // 4. Scenario-specific observatory HUD (Lever L₁/L₂ torque, Collision p/Ek)
+    final lever = leverSnap ?? engine.getLeverArmSnapshot();
+    if (lever != null) {
+      _drawLeverHud(canvas, size, lever, topY: hudTopY);
+    } else {
+      final collisionMetrics = engine.getCollisionMetrics();
+      if (collisionMetrics != null) {
+        _drawCollisionHud(canvas, size, collisionMetrics, topY: hudTopY);
+      }
+    }
+  }
+
+  static void _drawScaleBar(
+    Canvas canvas,
+    Size size, {
+    required double zoomScale,
+    required double bottomInset,
+  }) {
+    final safeZoom = zoomScale.clamp(0.25, 20.0);
+    final pxPerMeter = MechanicsCanvas.pixelsPerMeter(size) * safeZoom;
+    if (pxPerMeter <= 1e-3) return;
+
+    // Keep bar physically accurate across 1x–5x zoom while staying cleanly readable
+    const candidates = <double>[2.0, 1.0, 0.5, 0.2, 0.1];
+    double chosenMeters = 1.0;
+    if ((safeZoom - 1.0).abs() > 0.05) {
+      chosenMeters = candidates.last;
+      for (final m in candidates) {
+        final px = m * pxPerMeter;
+        if (px >= 28.0 && px <= 96.0) {
+          chosenMeters = m;
+          break;
+        }
+      }
+    }
+
+    final barPx = (chosenMeters * pxPerMeter).clamp(18.0, size.width * 0.32);
+    final barY = size.height - 26.0 - bottomInset;
+    final barEnd = Offset(size.width - 14.0, barY);
+    final barStart = Offset(barEnd.dx - barPx, barY);
+    final scalePaint = Paint()
+      ..color = ManimColors.muted.withValues(alpha: 0.78)
+      ..strokeWidth = 1.2;
+
+    canvas.drawLine(barStart, barEnd, scalePaint);
+    canvas.drawLine(
+      barStart + const Offset(0, -3),
+      barStart + const Offset(0, 3),
+      scalePaint,
+    );
+    canvas.drawLine(
+      barEnd + const Offset(0, -3),
+      barEnd + const Offset(0, 3),
+      scalePaint,
+    );
+
+    final label = chosenMeters == chosenMeters.roundToDouble()
+        ? '${chosenMeters.toStringAsFixed(0)} m'
+        : '${chosenMeters.toStringAsFixed(1)} m';
+    final tp = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: const TextStyle(
+          color: ManimColors.muted,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(
+      canvas,
+      Offset((barStart.dx + barEnd.dx - tp.width) / 2, barY - 10 - tp.height / 2),
+    );
+  }
+
+  static void _drawVectorLegend(
+    Canvas canvas,
+    Size size, {
+    required MechanicsEngine engine,
+    required bool showDecomposition,
+    required double bottomInset,
+  }) {
+    final items = <(String, Color)>[
+      ('重力 G', ManimColors.gold),
+      ('合力 F', ManimColors.violet),
+      ('速度 v', ManimColors.teal),
+      if (showDecomposition && engine.scene.category == 'inclined_plane')
+        ('摩擦 f', ManimColors.coral),
+    ];
+    double x = 12.0;
+    final y = size.height - 14.0 - bottomInset;
+    for (final item in items) {
+      canvas.drawLine(
+        Offset(x, y),
+        Offset(x + 10, y),
+        Paint()
+          ..color = item.$2
+          ..strokeWidth = 2.0,
+      );
+      final tp = TextPainter(
+        text: TextSpan(
+          text: item.$1,
+          style: TextStyle(
+            color: item.$2,
+            fontSize: 9.5,
+            fontWeight: FontWeight.w500,
+            letterSpacing: 0.3,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(x + 13, y - tp.height / 2));
+      x += tp.width + 22;
+    }
+  }
+
+  static void _drawGhostBadge(
+    Canvas canvas,
+    String label, {
+    required double topY,
+  }) {
+    final text = '┄ 对照: $label';
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          color: ManimColors.gold,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w500,
+          letterSpacing: 0.3,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(12, topY, tp.width + 12, tp.height + 6),
+      const Radius.circular(2),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()..color = ManimColors.bg.withValues(alpha: 0.82),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()
+        ..color = ManimColors.gold.withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9,
+    );
+    tp.paint(canvas, Offset(18, topY + 3));
+  }
+
+  static void _drawLeverHud(
+    Canvas canvas,
+    Size size,
+    LeverArmSnapshot lever, {
+    required double topY,
+  }) {
+    final balanceTag = lever.isBalanced ? ' · ✓ 平衡' : '';
+    final line1 =
+        'L₁=${lever.leftArmM.toStringAsFixed(2)}m (τ₁=${lever.leftTorqueNm.toStringAsFixed(1)}N·m)  vs  '
+        'L₂=${lever.rightArmM.toStringAsFixed(2)}m (τ₂=${lever.rightTorqueNm.toStringAsFixed(1)}N·m)$balanceTag';
+    final line2 = lever.slidingWeightId != null
+        ? '正在调节力臂 · 松手后按当前力矩转动'
+        : '↔ 左右拖动砝码可实时调节力臂';
+
+    _drawObservatoryHudCard(
+      canvas,
+      size,
+      topY: topY,
+      borderColor: lever.isBalanced ? ManimColors.teal : ManimColors.gold,
+      lines: [
+        (line1, lever.isBalanced ? ManimColors.teal : ManimColors.ink),
+        (line2, lever.slidingWeightId != null ? ManimColors.gold : ManimColors.muted),
+      ],
+    );
+  }
+
+  static void _drawCollisionHud(
+    Canvas canvas,
+    Size size,
+    CollisionMetrics m, {
+    required double topY,
+  }) {
+    final line1 =
+        '总动量 p = ${m.currentMomentum.toStringAsFixed(2)} kg·m/s  (初 p₀=${m.initialMomentum.toStringAsFixed(1)})';
+    final hasLoss = m.energyLossPct >= 5.0;
+    final line2 =
+        '总动能 Ek = ${m.currentKineticEnergy.toStringAsFixed(1)} J  (ΔEk=${m.energyLossJ.toStringAsFixed(1)}J · 损失 ${m.energyLossPct.toStringAsFixed(0)}%)';
+
+    _drawObservatoryHudCard(
+      canvas,
+      size,
+      topY: topY,
+      borderColor: hasLoss ? ManimColors.coral : ManimColors.teal,
+      lines: [
+        (line1, ManimColors.teal),
+        (line2, hasLoss ? ManimColors.coral : ManimColors.gold),
+      ],
+    );
+  }
+
+  static void _drawObservatoryHudCard(
+    Canvas canvas,
+    Size size, {
+    required double topY,
+    required Color borderColor,
+    required List<(String, Color)> lines,
+  }) {
+    final painters = <TextPainter>[];
+    double maxW = 0.0;
+    double totalH = 0.0;
+    for (var i = 0; i < lines.length; i++) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: lines[i].$1,
+          style: TextStyle(
+            color: lines[i].$2,
+            fontSize: i == 0 ? 9.5 : 8.8,
+            fontWeight: i == 0 ? FontWeight.w600 : FontWeight.w500,
+            letterSpacing: 0.25,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: math.max(120.0, size.width - 36.0));
+      painters.add(tp);
+      maxW = math.max(maxW, tp.width);
+      totalH += tp.height + (i > 0 ? 3.0 : 0.0);
+    }
+
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(12, topY, maxW + 14, totalH + 10),
+      const Radius.circular(3),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()..color = ManimColors.bg.withValues(alpha: 0.86),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()
+        ..color = borderColor.withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9,
+    );
+
+    double y = topY + 5;
+    for (final tp in painters) {
+      tp.paint(canvas, Offset(19, y));
+      y += tp.height + 3.0;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MechanicsOverlayPainter oldDelegate) => true;
 }

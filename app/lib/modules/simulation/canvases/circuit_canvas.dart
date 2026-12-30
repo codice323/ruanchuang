@@ -8,16 +8,24 @@ import '../engines/circuit_engine.dart';
 class CircuitCanvas extends StatelessWidget {
   final CircuitEngine engine;
   final Listenable? repaint;
+
+  /// When `false`, fixed screen-space overlays (bottom switch hint badge) are
+  /// omitted so an outer zoom/pan container can render [CircuitOverlay] fixed.
+  final bool showOverlay;
   final void Function(String switchId) onSwitchToggled;
 
   const CircuitCanvas({
     super.key,
     required this.engine,
     this.repaint,
+    this.showOverlay = true,
     required this.onSwitchToggled,
   });
 
-  _CircuitTransform _computeTransform(Size size) {
+  static _CircuitTransform _computeTransformFor(
+    CircuitEngine engine,
+    Size size,
+  ) {
     if (engine.elements.isEmpty) {
       return _CircuitTransform(
         scale: 1.0,
@@ -56,12 +64,75 @@ class CircuitCanvas extends StatelessWidget {
     );
   }
 
+  /// Hit-tests drawn circuit elements at [localPosition] (in unscaled
+  /// canvas-local coordinates of a [canvasSize] viewport).
+  ///
+  /// Returns the hit [CircuitElement.id] (prioritizing switches, then active
+  /// components, then wires) or `null` if [localPosition] is on empty space.
+  static String? hitTestElement(
+    CircuitEngine engine,
+    Offset localPosition,
+    Size canvasSize, {
+    bool switchesOnly = false,
+    double hitRadiusPx = 22.0,
+  }) {
+    if (canvasSize.isEmpty || engine.elements.isEmpty) return null;
+    final transform = _computeTransformFor(engine, canvasSize);
+
+    // 1. Prioritize interactive switches (matches 44px tap zone)
+    for (final sw in engine.switches) {
+      final p1 = transform.toScreen(sw.x1, sw.y1);
+      final p2 = transform.toScreen(sw.x2, sw.y2);
+      final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+      if ((localPosition - mid).distance <= math.max(hitRadiusPx, 36.0) ||
+          _distanceToSegment(localPosition, p1, p2) <= hitRadiusPx) {
+        return sw.id;
+      }
+    }
+    if (switchesOnly) return null;
+
+    // 2. Resistors & voltage sources (wider body hitbox)
+    for (final e in engine.elements) {
+      if (e.type != CircuitComponentType.resistor &&
+          e.type != CircuitComponentType.voltageSource) {
+        continue;
+      }
+      final p1 = transform.toScreen(e.x1, e.y1);
+      final p2 = transform.toScreen(e.x2, e.y2);
+      if (_distanceToSegment(localPosition, p1, p2) <= hitRadiusPx + 6.0) {
+        return e.id;
+      }
+    }
+
+    // 3. Wires & terminals
+    for (final e in engine.elements) {
+      if (e.type != CircuitComponentType.wire) continue;
+      final p1 = transform.toScreen(e.x1, e.y1);
+      final p2 = transform.toScreen(e.x2, e.y2);
+      if (_distanceToSegment(localPosition, p1, p2) <= math.min(hitRadiusPx, 14.0)) {
+        return e.id;
+      }
+    }
+
+    return null;
+  }
+
+  static double _distanceToSegment(Offset p, Offset a, Offset b) {
+    final ab = b - a;
+    final lenSq = ab.dx * ab.dx + ab.dy * ab.dy;
+    if (lenSq < 1e-6) return (p - a).distance;
+    final t = (((p.dx - a.dx) * ab.dx + (p.dy - a.dy) * ab.dy) / lenSq)
+        .clamp(0.0, 1.0);
+    final proj = Offset(a.dx + ab.dx * t, a.dy + ab.dy * t);
+    return (p - proj).distance;
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = Size(constraints.maxWidth, constraints.maxHeight);
-        final transform = _computeTransform(size);
+        final transform = _computeTransformFor(engine, size);
 
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -83,10 +154,42 @@ class CircuitCanvas extends StatelessWidget {
               engine: engine,
               repaint: repaint,
               transform: transform,
+              showOverlay: showOverlay,
             ),
           ),
         );
       },
+    );
+  }
+}
+
+/// Fixed screen-space overlay layer for [CircuitCanvas] (bottom interaction hint).
+///
+/// Mount inside an outer [Stack] above a zoomed/panned [CircuitCanvas] with
+/// `showOverlay: false`.
+class CircuitOverlay extends StatelessWidget {
+  final CircuitEngine engine;
+  final Listenable? repaint;
+  final double bottomInset;
+
+  const CircuitOverlay({
+    super.key,
+    required this.engine,
+    this.repaint,
+    this.bottomInset = 0.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: CustomPaint(
+        size: Size.infinite,
+        painter: _CircuitOverlayPainter(
+          engine: engine,
+          repaint: repaint,
+          bottomInset: bottomInset,
+        ),
+      ),
     );
   }
 }
@@ -108,11 +211,13 @@ class _CircuitTransform {
 class _CircuitPainter extends CustomPainter {
   final CircuitEngine engine;
   final _CircuitTransform transform;
+  final bool showOverlay;
 
   _CircuitPainter({
     required this.engine,
     super.repaint,
     required this.transform,
+    required this.showOverlay,
   });
 
   @override
@@ -177,18 +282,10 @@ class _CircuitPainter extends CustomPainter {
     // Draw virtual Ammeter (A) on the main return wire & Voltmeter (V) near source
     _drawVirtualMeters(canvas);
 
-    // Bottom hint matching editorial style
-    final switches = engine.switches;
-    final hintText = switches.isNotEmpty
-        ? 'TAP SWITCH ${switches.map((s) => s.id).join(" / ")} · 点击开关通断电路'
-        : 'USE SLIDERS BELOW TO ADJUST CIRCUIT';
-    _drawBadge(
-      canvas,
-      hintText,
-      Offset(size.width / 2, size.height - 15),
-      ManimColors.muted,
-      fontSize: 9.5,
-    );
+    // Fixed screen-space overlay hint
+    if (showOverlay) {
+      _CircuitOverlayPainter.paintOverlay(canvas, size, engine: engine);
+    }
   }
 
   void _drawWire(Canvas canvas, Offset p1, Offset p2, CircuitElement e) {
@@ -476,4 +573,60 @@ class _CircuitPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CircuitPainter oldDelegate) => true;
+}
+
+class _CircuitOverlayPainter extends CustomPainter {
+  final CircuitEngine engine;
+  final double bottomInset;
+
+  _CircuitOverlayPainter({
+    required this.engine,
+    super.repaint,
+    required this.bottomInset,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    paintOverlay(canvas, size, engine: engine, bottomInset: bottomInset);
+  }
+
+  static void paintOverlay(
+    Canvas canvas,
+    Size size, {
+    required CircuitEngine engine,
+    double bottomInset = 0.0,
+  }) {
+    if (size.isEmpty) return;
+    final switches = engine.switches;
+    final hintText = switches.isNotEmpty
+        ? 'TAP SWITCH ${switches.map((s) => s.id).join(" / ")} · 点击开关通断电路'
+        : 'USE SLIDERS BELOW TO ADJUST CIRCUIT';
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: hintText,
+        style: const TextStyle(
+          color: ManimColors.muted,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    final center = Offset(size.width / 2, size.height - 15 - bottomInset);
+    final topLeft = Offset(center.dx - tp.width / 2, center.dy - tp.height / 2);
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(topLeft.dx - 5, topLeft.dy - 2, tp.width + 10, tp.height + 4),
+      const Radius.circular(2),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()..color = ManimColors.bg.withValues(alpha: 0.82),
+    );
+    tp.paint(canvas, topLeft);
+  }
+
+  @override
+  bool shouldRepaint(covariant _CircuitOverlayPainter oldDelegate) => true;
 }
