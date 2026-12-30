@@ -20,8 +20,10 @@ class TelemetryMetric {
 class TelemetryStrip extends StatelessWidget {
   final List<TelemetryMetric> metrics;
   final List<TelemetryPoint> curvePoints;
+  final List<TelemetryPoint> ghostCurvePoints;
   final String curveLabel;
   final Color curveColor;
+  final Color ghostCurveColor;
   /// Physical simulation time in seconds. Omitted for circuit telemetry.
   final double? physicalTime;
 
@@ -31,8 +33,10 @@ class TelemetryStrip extends StatelessWidget {
     super.key,
     required this.metrics,
     required this.curvePoints,
+    this.ghostCurvePoints = const [],
     required this.curveLabel,
     required this.curveColor,
+    this.ghostCurveColor = ManimColors.gold,
     this.physicalTime,
   });
 
@@ -94,7 +98,9 @@ class TelemetryStrip extends StatelessWidget {
                   size: const Size(116, 44),
                   painter: _SparklinePainter(
                     points: curvePoints,
+                    ghostPoints: ghostCurvePoints,
                     color: curveColor,
+                    ghostColor: ghostCurveColor,
                   ),
                 ),
                 Positioned(
@@ -188,38 +194,93 @@ class _MetricCell extends StatelessWidget {
 
 class _SparklinePainter extends CustomPainter {
   final List<TelemetryPoint> points;
+  final List<TelemetryPoint> ghostPoints;
   final Color color;
+  final Color ghostColor;
 
-  _SparklinePainter({required this.points, required this.color});
+  _SparklinePainter({
+    required this.points,
+    this.ghostPoints = const [],
+    required this.color,
+    this.ghostColor = ManimColors.gold,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (points.length < 2) return;
+    final hasLive = points.length >= 2;
+    final hasGhost = ghostPoints.length >= 2;
+    if (!hasLive && !hasGhost) return;
 
     double maxVal = 0.5;
+    double minTime = double.infinity;
+    double maxTime = 0.5;
+
     for (final p in points) {
       maxVal = math.max(maxVal, p.value);
+      minTime = math.min(minTime, p.time);
+      maxTime = math.max(maxTime, p.time);
+    }
+    for (final p in ghostPoints) {
+      maxVal = math.max(maxVal, p.value);
+      minTime = math.min(minTime, p.time);
+      maxTime = math.max(maxTime, p.time);
+    }
+    if (!minTime.isFinite) minTime = 0.0;
+    // Anchor time axis at 0 when comparing two runs so identical runs overlap exactly
+    if (hasGhost) minTime = 0.0;
+    final timeSpan = math.max(0.2, maxTime - minTime);
+
+    Offset toPoint(TelemetryPoint p, int idx, int total, bool useTimeAxis) {
+      final frac = useTimeAxis
+          ? ((p.time - minTime) / timeSpan).clamp(0.0, 1.0)
+          : (idx / (total - 1));
+      final x = frac * (size.width - 8) + 4;
+      final normalized = (p.value / maxVal).clamp(0.0, 1.0);
+      final y = size.height - 4 - normalized * (size.height - 14);
+      return Offset(x, y);
     }
 
-    final linePath = Path();
-    final fillPath = Path();
+    // 1. Dashed gold ghost baseline curve
+    if (hasGhost) {
+      final ghostPaint = Paint()
+        ..color = ghostColor.withValues(alpha: 0.72)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.35
+        ..strokeCap = StrokeCap.round;
 
-    for (var i = 0; i < points.length; i++) {
-      final x = (i / (points.length - 1)) * (size.width - 8) + 4;
-      final normalized = (points[i].value / maxVal).clamp(0.0, 1.0);
-      final y = size.height - 4 - normalized * (size.height - 14);
-      if (i == 0) {
-        linePath.moveTo(x, y);
-        fillPath.moveTo(x, size.height - 4);
-        fillPath.lineTo(x, y);
-      } else {
-        linePath.lineTo(x, y);
-        fillPath.lineTo(x, y);
+      for (var i = 1; i < ghostPoints.length; i++) {
+        final a = toPoint(ghostPoints[i - 1], i - 1, ghostPoints.length, true);
+        final b = toPoint(ghostPoints[i], i, ghostPoints.length, true);
+        if (i.isOdd) {
+          canvas.drawLine(a, b, ghostPaint);
+        }
       }
     }
 
-    fillPath.lineTo(size.width - 4, size.height - 4);
-    fillPath.close();
+    if (!hasLive) return;
+
+    // 2. Live curve
+    final linePath = Path();
+    final fillPath = Path();
+    Offset? lastPt;
+
+    for (var i = 0; i < points.length; i++) {
+      final pt = toPoint(points[i], i, points.length, hasGhost);
+      lastPt = pt;
+      if (i == 0) {
+        linePath.moveTo(pt.dx, pt.dy);
+        fillPath.moveTo(pt.dx, size.height - 4);
+        fillPath.lineTo(pt.dx, pt.dy);
+      } else {
+        linePath.lineTo(pt.dx, pt.dy);
+        fillPath.lineTo(pt.dx, pt.dy);
+      }
+    }
+
+    if (lastPt != null) {
+      fillPath.lineTo(lastPt.dx, size.height - 4);
+      fillPath.close();
+    }
 
     canvas.drawPath(
       fillPath,

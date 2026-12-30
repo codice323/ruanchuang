@@ -39,6 +39,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
   Duration _lastTick = Duration.zero;
   Duration _lastTelemetryRefresh = Duration.zero;
   bool _showVectors = true;
+  bool _showDecomposition = true;
   bool _showTrails = true;
   bool _backendOnline = false;
   bool _loadingExplain = false;
@@ -109,7 +110,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
       final fetched = await _api.fetchPresets();
       if (!mounted) return;
       setState(() {
-        _presets = fetched;
+        _presets = mergeWithLocalPresets(fetched);
       });
       if (!silent) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -170,6 +171,29 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
         _mechanicsEngine.timeScale = 1.0;
       }
     });
+  }
+
+  void _toggleGhostBaseline() {
+    if (_mechanicsEngine.hasGhostBaseline) {
+      setState(() => _mechanicsEngine.clearGhostBaseline());
+      _notifyCanvasAndTelemetry();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已清除对照组轨迹'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } else {
+      final label = _mechanicsEngine.captureGhostBaseline();
+      setState(() {});
+      _notifyCanvasAndTelemetry();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已锁定对照组（$label），调节滑块即可同屏对比！'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   Future<void> _requestAiExplanation(String changedParam) async {
@@ -630,6 +654,7 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                                     engine: _mechanicsEngine,
                                     repaint: _frameNotifier,
                                     showVectors: _showVectors,
+                                    showDecomposition: _showDecomposition,
                                     showTrails: _showTrails,
                                     onInteractionChanged: _notifyCanvasAndTelemetry,
                                   ),
@@ -668,36 +693,64 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                                     color: ManimColors.muted,
                                   ),
                                 ),
-                                const Spacer(),
-                                _StageChromeButton(
-                                  label: isPlaying ? '暂停' : '运行',
-                                  active: !isPlaying,
-                                  onTap: _togglePlayPause,
-                                ),
-                                _StageChromeButton(
-                                  label: '重置 ↺',
-                                  onTap: _resetSimulation,
-                                ),
-                                if (!_isCircuit) ...[
-                                  _StageChromeButton(
-                                    label: '${_mechanicsEngine.timeScale}x',
-                                    onTap: _cycleTimeScale,
-                                  ),
-                                  _StageChromeButton(
-                                    label: '矢量',
-                                    active: _showVectors,
-                                    onTap: () => setState(
-                                      () => _showVectors = !_showVectors,
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _StageChromeButton(
+                                            label: isPlaying ? '暂停' : '运行',
+                                            active: !isPlaying,
+                                            onTap: _togglePlayPause,
+                                          ),
+                                          _StageChromeButton(
+                                            label: '重置 ↺',
+                                            onTap: _resetSimulation,
+                                          ),
+                                          if (!_isCircuit) ...[
+                                            _StageChromeButton(
+                                              label: '${_mechanicsEngine.timeScale}x',
+                                              onTap: _cycleTimeScale,
+                                            ),
+                                            _StageChromeButton(
+                                              label: '矢量',
+                                              active: _showVectors,
+                                              onTap: () => setState(
+                                                () => _showVectors = !_showVectors,
+                                              ),
+                                            ),
+                                            _StageChromeButton(
+                                              label: '分解',
+                                              active: _showDecomposition,
+                                              onTap: () => setState(
+                                                () => _showDecomposition = !_showDecomposition,
+                                              ),
+                                            ),
+                                            _StageChromeButton(
+                                              label: '轨迹',
+                                              active: _showTrails,
+                                              onTap: () => setState(
+                                                () => _showTrails = !_showTrails,
+                                              ),
+                                            ),
+                                            _StageChromeButton(
+                                              label: _mechanicsEngine.hasGhostBaseline
+                                                  ? '清对照'
+                                                  : '锁对照',
+                                              active: _mechanicsEngine.hasGhostBaseline,
+                                              accentColor: ManimColors.gold,
+                                              onTap: _toggleGhostBaseline,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                  _StageChromeButton(
-                                    label: '轨迹',
-                                    active: _showTrails,
-                                    onTap: () => setState(
-                                      () => _showTrails = !_showTrails,
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ],
                             ),
                           ),
@@ -733,6 +786,9 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
                       curvePoints: _isCircuit
                           ? _circuitEngine.currentHistory
                           : _mechanicsEngine.speedHistory,
+                      ghostCurvePoints: _isCircuit
+                          ? const []
+                          : (_mechanicsEngine.ghostBaseline?.speedHistory ?? const []),
                       curveLabel: _isCircuit ? 'I-t (mA)' : 'v-t (m/s)',
                       curveColor: _isCircuit ? ManimColors.gold : ManimColors.teal,
                     ),
@@ -1257,11 +1313,13 @@ class _LabScreenState extends State<LabScreen> with SingleTickerProviderStateMix
 class _StageChromeButton extends StatelessWidget {
   final String label;
   final bool active;
+  final Color accentColor;
   final VoidCallback onTap;
 
   const _StageChromeButton({
     required this.label,
     this.active = false,
+    this.accentColor = ManimColors.teal,
     required this.onTap,
   });
 
@@ -1271,14 +1329,14 @@ class _StageChromeButton extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(2),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
         child: Text(
           label,
           style: TextStyle(
             fontSize: 10.5,
             fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: active ? ManimColors.teal : ManimColors.muted,
-            letterSpacing: 0.4,
+            color: active ? accentColor : ManimColors.muted,
+            letterSpacing: 0.3,
           ),
         ),
       ),
