@@ -19,6 +19,7 @@ const Map<String, String> kCategoryLabels = {
   'spring': '弹簧振子',
   'circuit': '电路连接',
   'parallel_circuit': '混联电路',
+  'composite': '组合仿真',
 };
 
 /// Built-in 9 classic physics & circuit labs (one file per scenario for easy team scaling).

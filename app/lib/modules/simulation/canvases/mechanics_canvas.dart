@@ -283,6 +283,9 @@ class _MechanicsPainter extends CustomPainter {
       _drawLeverRulerAndArms(canvas, leverSnap);
     }
 
+    // 5c. Geometric optics ray tracing (convex lens imaging & plane mirror reflection)
+    _drawOpticsRays(canvas, bodies);
+
     // 6. Gold pivot pins
     _drawJointPins(canvas, joints);
 
@@ -549,8 +552,87 @@ class _MechanicsPainter extends CustomPainter {
           transform.toScreen(j.anchorB),
           restLengthPx: (j.spec.length ?? 1.8) * transform.scale,
         );
+      } else if (j.spec.type == 'spring_scale') {
+        _drawSpringScale(canvas, j);
       }
     }
+  }
+
+  /// Renders laboratory spring dynamometer (`spring_scale`) with live Newton pointer & gauge.
+  void _drawSpringScale(Canvas canvas, JointSnapshot j) {
+    final start = transform.toScreen(j.anchorA);
+    final end = transform.toScreen(j.anchorB);
+    final delta = end - start;
+    final lenPx = delta.distance;
+    if (lenPx < 10) return;
+
+    final worldDist = (j.anchorB - j.anchorA).length;
+    final restLen = (j.spec.length != null && j.spec.length! > 0.1)
+        ? j.spec.length!
+        : 1.5;
+    final k = j.spec.ratio > 0 ? j.spec.ratio : 30.0;
+    final forceN = (k * (worldDist - restLen)).abs();
+
+    final angle = math.atan2(delta.dy, delta.dx);
+    final housingLen = math.min(lenPx * 0.62, 68.0);
+    const housingHalfW = 10.0;
+
+    canvas.save();
+    canvas.translate(start.dx, start.dy);
+    canvas.rotate(angle);
+
+    // Rod from anchor -> housing -> hook
+    canvas.drawLine(
+      Offset.zero,
+      Offset(lenPx, 0),
+      Paint()
+        ..color = ManimColors.muted
+        ..strokeWidth = 1.8,
+    );
+
+    // Dynamometer body
+    final bodyRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(8, -housingHalfW, housingLen, housingHalfW * 2),
+      const Radius.circular(3),
+    );
+    canvas.drawRRect(bodyRect, Paint()..color = ManimColors.surface);
+    canvas.drawRRect(
+      bodyRect,
+      Paint()
+        ..color = ManimColors.teal
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+
+    // Etched scale ticks + live sliding pointer
+    final tickPaint = Paint()
+      ..color = ManimColors.muted.withValues(alpha: 0.7)
+      ..strokeWidth = 1.0;
+    for (var i = 1; i <= 5; i++) {
+      final tx = 8 + housingLen * (i / 6.0);
+      canvas.drawLine(Offset(tx, -housingHalfW + 2), Offset(tx, -2), tickPaint);
+    }
+    final pointerFrac = (forceN / 30.0).clamp(0.08, 0.92);
+    final px = 8 + housingLen * pointerFrac;
+    canvas.drawLine(
+      Offset(px, -housingHalfW + 2),
+      Offset(px, housingHalfW - 2),
+      Paint()
+        ..color = ManimColors.coral
+        ..strokeWidth = 2.2,
+    );
+    canvas.restore();
+
+    final mid = Offset((start.dx + end.dx) / 2, (start.dy + end.dy) / 2);
+    _drawText(
+      canvas,
+      '测力计 ${forceN.toStringAsFixed(1)}N',
+      mid + const Offset(48, 0),
+      color: ManimColors.gold,
+      fontSize: 9.5,
+      withBackdrop: true,
+      avoidOverlap: true,
+    );
   }
 
   void _drawSpringCoil(
@@ -616,7 +698,8 @@ class _MechanicsPainter extends CustomPainter {
     for (final j in joints) {
       if (j.spec.type == 'revolute' ||
           j.spec.type == 'distance' ||
-          j.spec.type == 'spring') {
+          j.spec.type == 'spring' ||
+          j.spec.type == 'spring_scale') {
         final pt = transform.toScreen(j.anchorA);
         canvas.drawCircle(pt, 5.0, pinFill);
         canvas.drawCircle(pt, 5.0, pinBorder);
@@ -636,6 +719,36 @@ class _MechanicsPainter extends CustomPainter {
   }
 
   void _drawBody(Canvas canvas, BodySnapshot snap) {
+    if (snap.spec.id.startsWith('field_b') ||
+        snap.spec.id.startsWith('field_e')) {
+      _drawFieldRegion(canvas, snap);
+      return;
+    }
+    if (snap.spec.id.startsWith('liquid')) {
+      _drawLiquidTank(canvas, snap);
+      return;
+    }
+    if (snap.spec.id.startsWith('lens')) {
+      _drawConvexLens(canvas, snap);
+      return;
+    }
+    if (snap.spec.id.startsWith('mirror')) {
+      _drawPlaneMirror(canvas, snap);
+      return;
+    }
+    if (snap.spec.id.startsWith('light')) {
+      _drawLightSource(canvas, snap);
+      return;
+    }
+    if (snap.spec.id.startsWith('conveyor')) {
+      _drawConveyorBelt(canvas, snap);
+      return;
+    }
+    if (snap.spec.id.startsWith('arc_track')) {
+      _drawArcTrack(canvas, snap);
+      return;
+    }
+
     final accent = _harmonizeBodyColor(snap.spec);
     final isDragged = engine.draggedBodyId == snap.spec.id;
     final isStatic = snap.spec.bodyType == 'static';
@@ -667,6 +780,15 @@ class _MechanicsPainter extends CustomPainter {
           ..strokeWidth = 1.4;
         canvas.drawCircle(center, radiusPx * 0.65, groovePaint);
         canvas.drawCircle(center, 3.8, Paint()..color = ManimColors.gold);
+      } else if (snap.spec.id.startsWith('particle')) {
+        final charge = snap.spec.angleDeg != 0.0 ? snap.spec.angleDeg : 1.0;
+        _drawText(
+          canvas,
+          charge >= 0 ? '+' : '−',
+          center,
+          color: ManimColors.ink,
+          fontSize: math.max(10.0, radiusPx * 1.05),
+        );
       } else {
         final spokeEnd = Offset(
           center.dx + math.cos(-snap.angle) * radiusPx * 0.82,
@@ -713,6 +835,562 @@ class _MechanicsPainter extends CustomPainter {
       labelPos,
       color: ManimColors.ink,
       fontSize: 10.5,
+      withBackdrop: true,
+      avoidOverlap: true,
+    );
+  }
+
+  /// Renders animated atomic `conveyor_belt` primitive (horizontal or tilted) with spinning rollers & moving chevrons.
+  void _drawConveyorBelt(Canvas canvas, BodySnapshot snap) {
+    final wPx = snap.spec.width * transform.scale;
+    final hPx = math.max(18.0, snap.spec.height * transform.scale);
+    final center = transform.toScreen(snap.position);
+    final angleRad = snap.spec.angleDeg * math.pi / 180.0;
+    final localRect = Rect.fromCenter(center: Offset.zero, width: wPx, height: hPx);
+    final rrect = RRect.fromRectAndRadius(localRect, Radius.circular(hPx / 2.0));
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(-angleRad);
+
+    canvas.drawRRect(
+      rrect,
+      Paint()..color = const Color(0xFF283A52).withValues(alpha: 0.52),
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = ManimColors.teal.withValues(alpha: 0.78)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+
+    // Spinning left & right rollers
+    final rollerR = hPx * 0.38;
+    final leftRoller = Offset(localRect.left + hPx / 2.0, 0);
+    final rightRoller = Offset(localRect.right - hPx / 2.0, 0);
+    final rotAngle =
+        engine.elapsedTime * snap.spec.vx * transform.scale / math.max(6.0, rollerR);
+    final rollerPaint = Paint()
+      ..color = ManimColors.gold.withValues(alpha: 0.8)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    for (final c in [leftRoller, rightRoller]) {
+      canvas.drawCircle(c, rollerR, rollerPaint);
+      canvas.drawLine(
+        c + Offset(-math.cos(rotAngle) * rollerR * 0.8, -math.sin(rotAngle) * rollerR * 0.8),
+        c + Offset(math.cos(rotAngle) * rollerR * 0.8, math.sin(rotAngle) * rollerR * 0.8),
+        rollerPaint,
+      );
+    }
+
+    // Animated directional chevrons moving at belt speed vx along belt axis
+    final dir = snap.spec.vx >= 0 ? 1.0 : -1.0;
+    final innerStart = leftRoller.dx + rollerR + 8;
+    final innerEnd = rightRoller.dx - rollerR - 8;
+    final span = innerEnd - innerStart;
+    if (span > 24 && snap.spec.vx.abs() > 0.05) {
+      const spacing = 28.0;
+      final shift = (engine.elapsedTime * snap.spec.vx * transform.scale) % spacing;
+      final chevPaint = Paint()
+        ..color = ManimColors.teal.withValues(alpha: 0.72)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round;
+      for (double x = innerStart + (shift < 0 ? shift + spacing : shift);
+          x < innerEnd;
+          x += spacing) {
+        final p = Path()
+          ..moveTo(x - 4 * dir, -4.5)
+          ..lineTo(x + 3 * dir, 0)
+          ..lineTo(x - 4 * dir, 4.5);
+        canvas.drawPath(p, chevPaint);
+      }
+    }
+    canvas.restore();
+
+    _drawText(
+      canvas,
+      snap.spec.label,
+      center + Offset(0, hPx / 2 + 16),
+      color: ManimColors.teal,
+      fontSize: 9.5,
+      withBackdrop: true,
+      avoidOverlap: true,
+    );
+  }
+
+  /// Renders translucent `liquid_tank` with animated surface wave ripples & glass beaker walls.
+  void _drawLiquidTank(Canvas canvas, BodySnapshot snap) {
+    final wPx = snap.spec.width * transform.scale;
+    final hPx = snap.spec.height * transform.scale;
+    final center = transform.toScreen(snap.position);
+    final rect = Rect.fromCenter(center: center, width: wPx, height: hPx);
+
+    // Animated water surface wave path
+    final wavePath = Path()..moveTo(rect.left, rect.bottom);
+    const steps = 28;
+    for (var i = 0; i <= steps; i++) {
+      final t = i / steps;
+      final x = rect.left + wPx * t;
+      final wave = math.sin(t * math.pi * 4 + engine.elapsedTime * 3.0) * 2.4;
+      wavePath.lineTo(x, rect.top + wave);
+    }
+    wavePath
+      ..lineTo(rect.right, rect.bottom)
+      ..close();
+
+    canvas.drawPath(
+      wavePath,
+      Paint()..color = const Color(0xFF1E88A8).withValues(alpha: 0.24),
+    );
+    canvas.drawLine(
+      Offset(rect.left, rect.top),
+      Offset(rect.right, rect.top),
+      Paint()
+        ..color = ManimColors.teal.withValues(alpha: 0.72)
+        ..strokeWidth = 1.6,
+    );
+
+    // U-shaped glass beaker border
+    final wallPaint = Paint()
+      ..color = ManimColors.muted.withValues(alpha: 0.8)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+    final wallPath = Path()
+      ..moveTo(rect.left, rect.top - 10)
+      ..lineTo(rect.left, rect.bottom)
+      ..lineTo(rect.right, rect.bottom)
+      ..lineTo(rect.right, rect.top - 10);
+    canvas.drawPath(wallPath, wallPaint);
+
+    _drawText(
+      canvas,
+      snap.spec.label,
+      Offset(rect.right - 52, rect.bottom - 12),
+      color: ManimColors.teal,
+      fontSize: 9.0,
+      withBackdrop: true,
+      avoidOverlap: true,
+    );
+  }
+
+  /// Renders thin `convex_lens` with principal optical axis and F / 2F markers.
+  void _drawConvexLens(Canvas canvas, BodySnapshot snap) {
+    final center = transform.toScreen(snap.position);
+    final halfH = math.max(32.0, (snap.spec.height / 2.0) * transform.scale);
+    final fPx = math.max(0.4, snap.spec.radius) * transform.scale;
+
+    // Principal optical axis
+    _drawDashedLine(
+      canvas,
+      Offset(12, center.dy),
+      Offset(_canvasSize.width - 12, center.dy),
+      Paint()
+        ..color = ManimColors.muted.withValues(alpha: 0.45)
+        ..strokeWidth = 1.0,
+    );
+
+    // Biconvex lens curve
+    final lensPath = Path()
+      ..moveTo(center.dx, center.dy - halfH)
+      ..quadraticBezierTo(center.dx + 14, center.dy, center.dx, center.dy + halfH)
+      ..quadraticBezierTo(center.dx - 14, center.dy, center.dx, center.dy - halfH)
+      ..close();
+    canvas.drawPath(lensPath, Paint()..color = ManimColors.teal.withValues(alpha: 0.18));
+    canvas.drawPath(
+      lensPath,
+      Paint()
+        ..color = ManimColors.teal
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+
+    // F & 2F markers on both sides
+    for (final sign in [-1.0, 1.0]) {
+      final fPt = Offset(center.dx + sign * fPx, center.dy);
+      final f2Pt = Offset(center.dx + sign * fPx * 2, center.dy);
+      canvas.drawCircle(fPt, 3.2, Paint()..color = ManimColors.gold);
+      _drawText(canvas, 'F', fPt + const Offset(0, 12), color: ManimColors.gold, fontSize: 9.0);
+      if (f2Pt.dx > 16 && f2Pt.dx < _canvasSize.width - 16) {
+        canvas.drawCircle(f2Pt, 2.4, Paint()..color = ManimColors.muted);
+        _drawText(canvas, '2F', f2Pt + const Offset(0, 12), color: ManimColors.muted, fontSize: 8.5);
+      }
+    }
+
+    _drawText(
+      canvas,
+      snap.spec.label,
+      Offset(center.dx, center.dy - halfH - 14),
+      color: ManimColors.teal,
+      fontSize: 9.5,
+      withBackdrop: true,
+      avoidOverlap: true,
+    );
+  }
+
+  /// Renders reflective `plane_mirror` with hatched backing strokes.
+  void _drawPlaneMirror(Canvas canvas, BodySnapshot snap) {
+    final len = math.max(1.2, snap.spec.width);
+    final rad = snap.spec.angleDeg * math.pi / 180.0;
+    final half = Vector2(math.cos(rad) * len / 2.0, math.sin(rad) * len / 2.0);
+    final p1 = transform.toScreen(snap.position - half);
+    final p2 = transform.toScreen(snap.position + half);
+
+    canvas.drawLine(
+      p1,
+      p2,
+      Paint()
+        ..color = ManimColors.teal
+        ..strokeWidth = 3.0
+        ..strokeCap = StrokeCap.round,
+    );
+
+    final dir = (p2 - p1);
+    final dist = dir.distance;
+    if (dist > 8) {
+      final u = dir / dist;
+      final backNormal = Offset(-u.dy, u.dx);
+      final hatchPaint = Paint()
+        ..color = ManimColors.muted.withValues(alpha: 0.7)
+        ..strokeWidth = 1.1;
+      for (double d = 4; d < dist; d += 9) {
+        final base = p1 + u * d;
+        canvas.drawLine(base, base + backNormal * 7 - u * 4, hatchPaint);
+      }
+    }
+
+    _drawText(
+      canvas,
+      snap.spec.label,
+      Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2 + 20),
+      color: ManimColors.ink,
+      fontSize: 9.5,
+      withBackdrop: true,
+      avoidOverlap: true,
+    );
+  }
+
+  /// Renders draggable optical object arrow or laser source (`light_*`).
+  void _drawLightSource(Canvas canvas, BodySnapshot snap) {
+    final base = transform.toScreen(snap.position);
+    final objH = math.max(0.4, snap.spec.height);
+    final tip = transform.toScreen(snap.position + Vector2(0, objH));
+    final isDragged = engine.draggedBodyId == snap.spec.id;
+
+    _drawArrow(
+      canvas,
+      base,
+      tip,
+      isDragged ? ManimColors.coral : ManimColors.gold,
+      snap.spec.label,
+      labelOffset: const Offset(0, -14),
+      strokeWidth: 2.6,
+      headLen: 9.0,
+    );
+  }
+
+  /// Real-time 2D Geometric Optics ray tracer for `convex_lens` (3-ray imaging)
+  /// and `plane_mirror` (exact reflection law θ_i = θ_r).
+  void _drawOpticsRays(Canvas canvas, List<BodySnapshot> bodies) {
+    final lights = bodies.where((b) => b.spec.id.startsWith('light')).toList();
+    if (lights.isEmpty) return;
+    final lenses = bodies.where((b) => b.spec.id.startsWith('lens')).toList();
+    final mirrors = bodies.where((b) => b.spec.id.startsWith('mirror')).toList();
+
+    // 1. Convex Lens real-time thin-lens imaging
+    for (final lens in lenses) {
+      final f = math.max(0.4, lens.spec.radius);
+      final lx = lens.position.x;
+      final ly = lens.position.y;
+      for (final obj in lights) {
+        final ox = obj.position.x;
+        final hObj = math.max(0.4, obj.spec.height);
+        final u = lx - ox;
+        if (u.abs() < 0.08) continue;
+
+        final objTip = Vector2(ox, ly + hObj);
+        final lensHit = Vector2(lx, ly + hObj);
+        final lensCenter = Vector2(lx, ly);
+
+        final rayPaint = Paint()
+          ..color = ManimColors.gold.withValues(alpha: 0.78)
+          ..strokeWidth = 1.4;
+        final virtualPaint = Paint()
+          ..color = ManimColors.violet.withValues(alpha: 0.65)
+          ..strokeWidth = 1.2;
+
+        // Incident parallel ray (object tip -> lens)
+        canvas.drawLine(
+          transform.toScreen(objTip),
+          transform.toScreen(lensHit),
+          rayPaint,
+        );
+
+        if ((u - f).abs() < 0.08) {
+          // Object at focal plane -> emerging parallel rays
+          final dir = Vector2(f, -hObj);
+          final dirLen = dir.length;
+          if (dirLen > 1e-4) {
+            final uDir = dir / dirLen;
+            canvas.drawLine(
+              transform.toScreen(lensHit),
+              transform.toScreen(lensHit + uDir * 4.5),
+              rayPaint,
+            );
+            canvas.drawLine(
+              transform.toScreen(objTip),
+              transform.toScreen(lensCenter + uDir * 4.5),
+              rayPaint,
+            );
+          }
+          continue;
+        }
+
+        final v = (u * f) / (u - f);
+        final mag = -v / u;
+        final imgX = lx + v;
+        final imgTip = Vector2(imgX, ly + hObj * mag);
+        final imgBase = Vector2(imgX, ly);
+
+        if (v > 0) {
+          // Real inverted image on opposite side
+          canvas.drawLine(
+            transform.toScreen(lensHit),
+            transform.toScreen(imgTip),
+            rayPaint,
+          );
+          canvas.drawLine(
+            transform.toScreen(objTip),
+            transform.toScreen(imgTip),
+            rayPaint,
+          );
+          _drawArrow(
+            canvas,
+            transform.toScreen(imgBase),
+            transform.toScreen(imgTip),
+            ManimColors.coral,
+            '实像 (${mag.abs().toStringAsFixed(1)}×)',
+            labelOffset: const Offset(0, 14),
+            strokeWidth: 2.3,
+          );
+        } else {
+          // Virtual upright magnified image on same side (backward dashed extensions)
+          final rightFocus = Vector2(lx + f, ly);
+          final refractedDir = (rightFocus - lensHit)..normalize();
+          final centerDir = (lensCenter - objTip)..normalize();
+          canvas.drawLine(
+            transform.toScreen(lensHit),
+            transform.toScreen(lensHit + refractedDir * 3.5),
+            rayPaint,
+          );
+          canvas.drawLine(
+            transform.toScreen(objTip),
+            transform.toScreen(lensCenter + centerDir * 3.5),
+            rayPaint,
+          );
+          _drawDashedLine(
+            canvas,
+            transform.toScreen(lensHit),
+            transform.toScreen(imgTip),
+            virtualPaint,
+          );
+          _drawDashedLine(
+            canvas,
+            transform.toScreen(objTip),
+            transform.toScreen(imgTip),
+            virtualPaint,
+          );
+          _drawArrow(
+            canvas,
+            transform.toScreen(imgBase),
+            transform.toScreen(imgTip),
+            ManimColors.violet,
+            '虚像 (${mag.abs().toStringAsFixed(1)}×)',
+            labelOffset: const Offset(0, -14),
+            strokeWidth: 2.1,
+          );
+        }
+      }
+    }
+
+    // 2. Plane Mirror exact reflection law (θ_i = θ_r)
+    for (final mirror in mirrors) {
+      final rad = mirror.spec.angleDeg * math.pi / 180.0;
+      final tVec = Vector2(math.cos(rad), math.sin(rad));
+      var nVec = Vector2(-math.sin(rad), math.cos(rad));
+      final halfLen = math.max(0.6, mirror.spec.width / 2.0);
+      final mPos = mirror.position;
+
+      for (final obj in lights) {
+        final origin = obj.position + Vector2(0, math.max(0.3, obj.spec.height));
+        final rawDir = Vector2(
+          obj.spec.vx.abs() > 0.05 ? obj.spec.vx : 1.0,
+          obj.spec.vy.abs() > 0.05 ? obj.spec.vy : -0.8,
+        );
+        final d = rawDir..normalize();
+        if (nVec.dot(mPos - origin) > 0) nVec = -nVec;
+
+        final denom = d.dot(nVec);
+        if (denom.abs() < 1e-4) continue;
+        final tHit = (mPos - origin).dot(nVec) / denom;
+        if (tHit <= 0.05) continue;
+        final hit = origin + d * tHit;
+        if ((hit - mPos).dot(tVec).abs() > halfLen) continue;
+
+        final reflected = d - nVec * (2.0 * d.dot(nVec));
+        final hitPx = transform.toScreen(hit);
+        canvas.drawLine(
+          transform.toScreen(origin),
+          hitPx,
+          Paint()
+            ..color = ManimColors.gold
+            ..strokeWidth = 2.0,
+        );
+        _drawArrow(
+          canvas,
+          hitPx,
+          transform.toScreen(hit + reflected * 3.4),
+          ManimColors.teal,
+          '反射光线',
+          labelOffset: const Offset(18, -10),
+          strokeWidth: 2.0,
+        );
+        _drawDashedLine(
+          canvas,
+          hitPx,
+          transform.toScreen(hit + nVec * 1.6),
+          Paint()
+            ..color = ManimColors.muted.withValues(alpha: 0.7)
+            ..strokeWidth = 1.1,
+        );
+      }
+    }
+  }
+
+  /// Renders smooth `arc_track` circular ramp primitive with center radius guide.
+  void _drawArcTrack(Canvas canvas, BodySnapshot snap) {
+    final r = math.max(0.5, snap.spec.radius);
+    final startRad = snap.spec.width * math.pi / 180.0;
+    final endRad = snap.spec.height * math.pi / 180.0;
+    const segments = 28;
+
+    final path = Path();
+    for (var i = 0; i <= segments; i++) {
+      final a = startRad + (endRad - startRad) * (i / segments);
+      final pt = transform.toScreen(
+        Vector2(snap.position.x + math.cos(a) * r, snap.position.y + math.sin(a) * r),
+      );
+      if (i == 0) {
+        path.moveTo(pt.dx, pt.dy);
+      } else {
+        path.lineTo(pt.dx, pt.dy);
+      }
+    }
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFF4B627D).withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 7.0
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = ManimColors.teal.withValues(alpha: 0.9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2
+        ..strokeCap = StrokeCap.round,
+    );
+
+    final centerPx = transform.toScreen(snap.position);
+    final midA = (startRad + endRad) / 2.0;
+    final midArc = transform.toScreen(
+      Vector2(snap.position.x + math.cos(midA) * r, snap.position.y + math.sin(midA) * r),
+    );
+    _drawDashedLine(
+      canvas,
+      centerPx,
+      midArc,
+      Paint()
+        ..color = ManimColors.muted.withValues(alpha: 0.55)
+        ..strokeWidth = 1.0,
+    );
+    canvas.drawCircle(centerPx, 3.0, Paint()..color = ManimColors.gold);
+    _drawText(
+      canvas,
+      snap.spec.label,
+      Offset((centerPx.dx + midArc.dx) / 2.0 + 18, (centerPx.dy + midArc.dy) / 2.0),
+      color: ManimColors.ink,
+      fontSize: 9.5,
+      withBackdrop: true,
+      avoidOverlap: true,
+    );
+  }
+
+  /// Renders `magnetic_field` (× / · grid) or `electric_field` (parallel arrows) sensor zone.
+  void _drawFieldRegion(Canvas canvas, BodySnapshot snap) {
+    final wPx = snap.spec.width * transform.scale;
+    final hPx = snap.spec.height * transform.scale;
+    final center = transform.toScreen(snap.position);
+    final rect = Rect.fromCenter(center: center, width: wPx, height: hPx);
+    final isMagnetic = snap.spec.id.startsWith('field_b');
+    final color = isMagnetic ? ManimColors.teal : ManimColors.gold;
+
+    canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.06));
+    final borderPaint = Paint()
+      ..color = color.withValues(alpha: 0.5)
+      ..strokeWidth = 1.1;
+    _drawDashedLine(canvas, rect.topLeft, rect.topRight, borderPaint);
+    _drawDashedLine(canvas, rect.topRight, rect.bottomRight, borderPaint);
+    _drawDashedLine(canvas, rect.bottomRight, rect.bottomLeft, borderPaint);
+    _drawDashedLine(canvas, rect.bottomLeft, rect.topLeft, borderPaint);
+
+    if (isMagnetic) {
+      final intoScreen = snap.spec.angleDeg <= 0;
+      final markPaint = Paint()
+        ..color = color.withValues(alpha: 0.45)
+        ..strokeWidth = 1.2
+        ..strokeCap = StrokeCap.round;
+      const step = 34.0;
+      for (double x = rect.left + step * 0.6; x < rect.right - 10; x += step) {
+        for (double y = rect.top + step * 0.6; y < rect.bottom - 10; y += step) {
+          if (intoScreen) {
+            canvas.drawLine(Offset(x - 3.5, y - 3.5), Offset(x + 3.5, y + 3.5), markPaint);
+            canvas.drawLine(Offset(x + 3.5, y - 3.5), Offset(x - 3.5, y + 3.5), markPaint);
+          } else {
+            canvas.drawCircle(Offset(x, y), 2.3, Paint()..color = color.withValues(alpha: 0.55));
+          }
+        }
+      }
+    } else {
+      final eVec = Offset(snap.spec.vx, -snap.spec.vy);
+      final eMag = eVec.distance;
+      if (eMag > 1e-3) {
+        final dir = eVec / eMag;
+        final arrowPaint = Paint()
+          ..color = color.withValues(alpha: 0.38)
+          ..strokeWidth = 1.2;
+        const step = 42.0;
+        for (double x = rect.left + 24; x < rect.right - 18; x += step) {
+          for (double y = rect.top + 24; y < rect.bottom - 18; y += step) {
+            final s = Offset(x, y) - dir * 10;
+            final e = Offset(x, y) + dir * 10;
+            canvas.drawLine(s, e, arrowPaint);
+            canvas.drawCircle(e, 1.8, Paint()..color = color.withValues(alpha: 0.55));
+          }
+        }
+      }
+    }
+
+    _drawText(
+      canvas,
+      snap.spec.label,
+      Offset(rect.right - 56, rect.top + 12),
+      color: color,
+      fontSize: 9.0,
       withBackdrop: true,
       avoidOverlap: true,
     );
