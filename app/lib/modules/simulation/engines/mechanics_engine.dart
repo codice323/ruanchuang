@@ -4,6 +4,51 @@ import 'package:forge2d/forge2d.dart';
 
 import '../../../core/models/physics_scene.dart';
 
+class ForceVectorSpec {
+  final String symbol;
+  final Vector2 force; // World-space vector in Newtons (X right, Y up)
+  final String kind; // 'normal' | 'friction' | 'tension'
+
+  const ForceVectorSpec({
+    required this.symbol,
+    required this.force,
+    required this.kind,
+  });
+}
+
+class ForceDecomposition {
+  final Vector2? axisA; // e.g. G∥ (down-slope) or G_t (tangential restoring)
+  final Vector2? axisB; // e.g. G⊥ (into-slope) or G_r (radial)
+  final String? axisALabel;
+  final String? axisBLabel;
+  final double? angleRad; // θ between G and axisB
+  final List<ForceVectorSpec> reactionForces; // N, f, T
+
+  const ForceDecomposition({
+    this.axisA,
+    this.axisB,
+    this.axisALabel,
+    this.axisBLabel,
+    this.angleRad,
+    this.reactionForces = const [],
+  });
+
+  bool get isNotEmpty =>
+      axisA != null || axisB != null || reactionForces.isNotEmpty;
+}
+
+class GhostBaseline {
+  final String label;
+  final Map<String, List<Vector2>> trails;
+  final List<TelemetryPoint> speedHistory;
+
+  const GhostBaseline({
+    required this.label,
+    required this.trails,
+    required this.speedHistory,
+  });
+}
+
 class BodySnapshot {
   final PhysicsBody spec;
   final Vector2 position;
@@ -12,6 +57,7 @@ class BodySnapshot {
   final Vector2 acceleration;
   final Vector2 gravityForce;
   final Vector2 netForce;
+  final ForceDecomposition? decomposition;
   final List<Vector2> worldVertices; // For polygon/box rendering
   final double kineticEnergy;
   final double potentialEnergy;
@@ -24,6 +70,7 @@ class BodySnapshot {
     required this.acceleration,
     required this.gravityForce,
     required this.netForce,
+    this.decomposition,
     required this.worldVertices,
     required this.kineticEnergy,
     required this.potentialEnergy,
@@ -52,6 +99,60 @@ class TelemetryPoint {
   const TelemetryPoint(this.time, this.value);
 }
 
+class LeverArmSnapshot {
+  final Vector2 beamPosition;
+  final double beamAngle;
+  final double beamHalfWidth;
+  final double beamHalfHeight;
+  final String? leftWeightId;
+  final String? rightWeightId;
+  final double leftArmM;
+  final double rightArmM;
+  final double leftTorqueNm;
+  final double rightTorqueNm;
+  final String? slidingWeightId;
+
+  const LeverArmSnapshot({
+    required this.beamPosition,
+    required this.beamAngle,
+    required this.beamHalfWidth,
+    required this.beamHalfHeight,
+    this.leftWeightId,
+    this.rightWeightId,
+    required this.leftArmM,
+    required this.rightArmM,
+    required this.leftTorqueNm,
+    required this.rightTorqueNm,
+    this.slidingWeightId,
+  });
+
+  double get netTorqueNm => leftTorqueNm - rightTorqueNm;
+  bool get isBalanced => netTorqueNm.abs() < 0.25;
+}
+
+class CollisionMetrics {
+  final double initialMomentum;
+  final double currentMomentum;
+  final double initialKineticEnergy;
+  final double currentKineticEnergy;
+  final double restitution;
+
+  const CollisionMetrics({
+    required this.initialMomentum,
+    required this.currentMomentum,
+    required this.initialKineticEnergy,
+    required this.currentKineticEnergy,
+    required this.restitution,
+  });
+
+  double get energyLossJ =>
+      math.max(0.0, initialKineticEnergy - currentKineticEnergy);
+
+  double get energyLossPct => initialKineticEnergy > 1e-4
+      ? (energyLossJ / initialKineticEnergy * 100.0).clamp(0.0, 100.0)
+      : 0.0;
+}
+
 class MechanicsEngine {
   PhysicsSceneDSL _scene;
   late World _world;
@@ -63,9 +164,15 @@ class MechanicsEngine {
   final Map<String, Vector2> _accelerations = {};
   final Map<String, List<Vector2>> trails = {};
   final List<TelemetryPoint> speedHistory = [];
+  GhostBaseline? ghostBaseline;
 
+  final Map<String, Joint> _leverWeldJoints = {};
   MouseJoint? _mouseJoint;
+  String? _slidingLeverWeightId;
   String? draggedBodyId;
+
+  double _initialMomentumX = 0.0;
+  double _initialKineticEnergy = 0.0;
 
   double elapsedTime = 0.0;
   double timeScale = 1.0;
@@ -76,9 +183,12 @@ class MechanicsEngine {
   }
 
   PhysicsSceneDSL get scene => _scene;
+  bool get hasGhostBaseline => ghostBaseline != null;
+  bool get isSlidingLeverWeight => _slidingLeverWeightId != null;
 
   void loadScene(PhysicsSceneDSL newScene, {bool autoPlay = true}) {
     _scene = newScene;
+    ghostBaseline = null;
     timeScale = newScene.world.timeScale.clamp(0.25, 2.0);
     isRunning = autoPlay;
     _rebuildWorld();
@@ -87,6 +197,58 @@ class MechanicsEngine {
   void reset({bool autoPlay = true}) {
     isRunning = autoPlay;
     _rebuildWorld();
+  }
+
+  /// Snapshots current trails and v-t speed curve as a locked baseline for
+  /// side-by-side controlled-variable comparison (Ghost Overlay).
+  String captureGhostBaseline() {
+    final copiedTrails = <String, List<Vector2>>{
+      for (final entry in trails.entries)
+        entry.key: entry.value.map((pt) => Vector2.copy(pt)).toList(),
+    };
+    final copiedSpeed = speedHistory
+        .map((pt) => TelemetryPoint(pt.time, pt.value))
+        .toList();
+    final summary = _scene.controls.isNotEmpty
+        ? _scene.controls
+            .map((c) => '${_shortControlTag(c)}=${_fmt(c.currentValue)}${c.unit}')
+            .join(' · ')
+        : _scene.title;
+
+    ghostBaseline = GhostBaseline(
+      label: summary,
+      trails: copiedTrails,
+      speedHistory: copiedSpeed,
+    );
+    return summary;
+  }
+
+  void clearGhostBaseline() {
+    ghostBaseline = null;
+  }
+
+  String _shortControlTag(ParameterControl c) {
+    switch (c.property) {
+      case 'mass':
+        return c.targetId.contains('b') || c.targetId.contains('right') ? 'm₂' : 'm';
+      case 'friction':
+        return 'μ';
+      case 'angle_deg':
+        return 'θ';
+      case 'gravity':
+        return 'g';
+      case 'length':
+        return 'L';
+      case 'vx':
+      case 'launch_speed':
+        return 'v₀';
+      case 'stiffness':
+        return 'k';
+      case 'restitution':
+        return 'e';
+      default:
+        return c.label;
+    }
   }
 
   /// Formats a human-readable parameter delta description for AI Physics Mentor.
@@ -117,6 +279,13 @@ class MechanicsEngine {
 
     if (control.property == 'gravity' || control.targetId == 'world') {
       updatedWorld = _scene.world.copyWith(gravity: newValue);
+    } else if (control.property == 'stiffness') {
+      updatedJoints = _scene.joints.map((j) {
+        if (j.id == control.targetId || j.type == 'spring') {
+          return j.copyWith(ratio: newValue);
+        }
+        return j;
+      }).toList();
     } else if (control.property == 'length') {
       PhysicsJoint? updatedTargetJoint;
       updatedJoints = _scene.joints.map((j) {
@@ -175,7 +344,27 @@ class MechanicsEngine {
             final updatedLabel = b.label.contains('°')
                 ? b.label.replaceAll(RegExp(r'\d+(\.\d+)?°'), '${_fmt(newValue)}°')
                 : b.label;
+            if (_scene.category == 'projectile') {
+              final speedCtrl = _firstOrNull(
+                _scene.controls.where((c) => c.property == 'launch_speed'),
+              );
+              final v0 = speedCtrl?.currentValue ??
+                  math.sqrt(b.vx * b.vx + b.vy * b.vy);
+              final rad = newValue * math.pi / 180.0;
+              return b.copyWith(
+                angleDeg: newValue,
+                vx: v0 * math.cos(rad),
+                vy: v0 * math.sin(rad),
+                label: updatedLabel,
+              );
+            }
             return b.copyWith(angleDeg: newValue, label: updatedLabel);
+          case 'launch_speed':
+            final rad = b.angleDeg * math.pi / 180.0;
+            return b.copyWith(
+              vx: newValue * math.cos(rad),
+              vy: newValue * math.sin(rad),
+            );
           case 'vx':
             return b.copyWith(vx: newValue);
           default:
@@ -202,15 +391,21 @@ class MechanicsEngine {
       controls: updatedControls,
     );
 
-    // Live in-place update for gravity/mass in pendulum/lever, or clean rebuild
-    // when geometry/initial conditions (angle, friction, vx, restitution, length) change.
+    // Live in-place update for gravity/stiffness/mass in pendulum/lever/spring, or clean rebuild
+    // when geometry/initial conditions (angle, friction, vx, launch_speed, restitution, length) change.
     if (control.property == 'gravity') {
       _world.gravity = Vector2(0, -newValue);
       for (final body in _bodies.values) {
         body.setAwake(true);
       }
+    } else if (control.property == 'stiffness') {
+      for (final body in _bodies.values) {
+        body.setAwake(true);
+      }
     } else if (control.property == 'mass' &&
-        (_scene.category == 'pendulum' || _scene.category == 'lever')) {
+        (_scene.category == 'pendulum' ||
+            _scene.category == 'lever' ||
+            _scene.category == 'spring')) {
       final body = _bodies[control.targetId];
       if (body != null && newValue > 0) {
         final spec = _scene.bodies.firstWhere((b) => b.id == control.targetId);
@@ -236,10 +431,14 @@ class MechanicsEngine {
     _specs.clear();
     _prevVelocities.clear();
     _accelerations.clear();
+    _leverWeldJoints.clear();
     trails.clear();
     speedHistory.clear();
     _mouseJoint = null;
+    _slidingLeverWeightId = null;
     draggedBodyId = null;
+    _initialMomentumX = 0.0;
+    _initialKineticEnergy = 0.0;
     elapsedTime = 0.0;
 
     // Hidden static anchor body for MouseJoint dragging & invisible safety borders
@@ -286,22 +485,20 @@ class MechanicsEngine {
         }
       }
 
+      final isZeroDamping = _scene.category == 'pendulum' ||
+          _scene.category == 'collision' ||
+          _scene.category == 'projectile';
       final bodyDef = BodyDef(
         type: bodyType,
         position: Vector2(spec.x, spec.y),
         angle: initialAngleRad,
         linearVelocity: Vector2(spec.vx, spec.vy),
-        linearDamping:
-            (_scene.category == 'pendulum' || _scene.category == 'collision')
-                ? 0.0
-                : 0.01,
-        angularDamping:
-            (_scene.category == 'pendulum' || _scene.category == 'collision')
-                ? 0.0
-                : 0.02,
-        fixedRotation:
-            (_scene.category == 'pulley' || _scene.category == 'collision') &&
-                bodyType == BodyType.dynamic,
+        linearDamping: isZeroDamping ? 0.0 : (_scene.category == 'spring' ? 0.015 : 0.01),
+        angularDamping: isZeroDamping ? 0.0 : (_scene.category == 'spring' ? 0.2 : 0.02),
+        fixedRotation: (_scene.category == 'pulley' ||
+                _scene.category == 'collision' ||
+                _scene.category == 'spring') &&
+            bodyType == BodyType.dynamic,
       );
 
       final body = _world.createBody(bodyDef);
@@ -324,6 +521,9 @@ class MechanicsEngine {
       _accelerations[spec.id] = Vector2.zero();
       if (bodyType == BodyType.dynamic) {
         trails[spec.id] = [Vector2(spec.x, spec.y)];
+        _initialMomentumX += spec.mass * spec.vx;
+        _initialKineticEnergy +=
+            0.5 * spec.mass * (spec.vx * spec.vx + spec.vy * spec.vy);
       }
     }
 
@@ -383,7 +583,11 @@ class MechanicsEngine {
           final def = WeldJointDef()
             ..initialize(bodyA, bodyB, worldAnchor)
             ..collideConnected = false;
-          _world.createJoint(WeldJoint(def));
+          final weldJoint = WeldJoint(def);
+          _world.createJoint(weldJoint);
+          if (_scene.category == 'lever') {
+            _leverWeldJoints[j.bodyB] = weldJoint;
+          }
           break;
       }
     }
@@ -490,10 +694,11 @@ class MechanicsEngine {
     final clampedDt = dt.clamp(0.0, 1.0 / 30.0) * timeScale;
     if (clampedDt <= 0) return;
 
-    // Fixed sub-steps for crisp, stable Box2D constraint solving
-    const subSteps = 2;
+    // Fixed sub-steps for crisp, stable Box2D constraint & Hooke spring solving
+    const subSteps = 4;
     final subDt = clampedDt / subSteps;
     for (var i = 0; i < subSteps; i++) {
+      _applySpringForces();
       _world.stepDt(subDt);
     }
     elapsedTime += clampedDt;
@@ -540,10 +745,72 @@ class MechanicsEngine {
     }
   }
 
-  // --- Interactive Touch Dragging via Box2D MouseJoint ---
+  void _applySpringForces() {
+    for (final j in _scene.joints) {
+      if (j.type != 'spring') continue;
+      final bodyA = _bodies[j.bodyA];
+      final bodyB = _bodies[j.bodyB];
+      if (bodyA == null || bodyB == null) continue;
+
+      final pA = bodyA.worldPoint(Vector2(j.anchorA[0], j.anchorA[1]));
+      final pB = bodyB.worldPoint(Vector2(j.anchorB[0], j.anchorB[1]));
+      final delta = pB - pA;
+      final dist = delta.length;
+      if (dist < 1e-4) continue;
+
+      final dir = delta / dist;
+      final k = j.ratio > 0 ? j.ratio : 25.0;
+      final restLen = (j.length != null && j.length! > 0.1) ? j.length! : 1.8;
+      final stretch = dist - restLen;
+      final relVelAlong = (bodyB.linearVelocity - bodyA.linearVelocity).dot(dir);
+      const damping = 0.12;
+      final forceMag = -k * stretch - damping * relVelAlong;
+      bodyB.applyForce(dir * forceMag);
+    }
+  }
+
+  // --- Interactive Touch Dragging via Box2D MouseJoint & Lever Arm Sliding ---
 
   bool startDrag(Vector2 worldPoint) {
     endDrag();
+
+    // In lever scenarios, touching a weight slides it along the beam to adjust lever arm L₁/L₂.
+    if (_scene.category == 'lever' && _bodies.containsKey('beam')) {
+      String? hitWeightId;
+      for (final entry in _bodies.entries) {
+        if (entry.key == 'beam' || entry.value.bodyType != BodyType.dynamic) {
+          continue;
+        }
+        for (final fixture in entry.value.fixtures) {
+          if (fixture.testPoint(worldPoint)) {
+            hitWeightId = entry.key;
+            break;
+          }
+        }
+        if (hitWeightId != null) break;
+      }
+      if (hitWeightId == null) {
+        double bestDist = 0.95;
+        for (final entry in _bodies.entries) {
+          if (entry.key == 'beam' || entry.value.bodyType != BodyType.dynamic) {
+            continue;
+          }
+          final d = (entry.value.position - worldPoint).length;
+          if (d < bestDist) {
+            bestDist = d;
+            hitWeightId = entry.key;
+          }
+        }
+      }
+      if (hitWeightId != null) {
+        _slidingLeverWeightId = hitWeightId;
+        draggedBodyId = hitWeightId;
+        _bodies['beam']?.setAwake(true);
+        _bodies[hitWeightId]?.setAwake(true);
+        return true;
+      }
+    }
+
     Body? hitBody;
     String? hitId;
 
@@ -594,6 +861,14 @@ class MechanicsEngine {
   }
 
   void updateDrag(Vector2 worldPoint) {
+    if (_slidingLeverWeightId != null) {
+      final beamBody = _bodies['beam'];
+      if (beamBody != null) {
+        final localPt = beamBody.localPoint(worldPoint);
+        moveLeverWeightArm(_slidingLeverWeightId!, localPt.x);
+      }
+      return;
+    }
     _mouseJoint?.setTarget(worldPoint);
   }
 
@@ -601,8 +876,166 @@ class MechanicsEngine {
     if (_mouseJoint != null) {
       _world.destroyJoint(_mouseJoint!);
       _mouseJoint = null;
-      draggedBodyId = null;
     }
+    _slidingLeverWeightId = null;
+    draggedBodyId = null;
+  }
+
+  /// Slides a lever weight along the beam to [desiredLocalX] (meters from fulcrum),
+  /// rebuilding its WeldJoint in-place without resetting the simulation.
+  bool moveLeverWeightArm(String weightId, double desiredLocalX) {
+    if (_scene.category != 'lever') return false;
+    final beamBody = _bodies['beam'];
+    final beamSpec = _specs['beam'];
+    final weightBody = _bodies[weightId];
+    final weightSpec = _specs[weightId];
+    if (beamBody == null ||
+        beamSpec == null ||
+        weightBody == null ||
+        weightSpec == null) {
+      return false;
+    }
+
+    final beamHalfW = beamSpec.width / 2.0;
+    final beamHalfH = beamSpec.height / 2.0;
+    final weightHalfW = weightSpec.width / 2.0;
+    final weightHalfH = weightSpec.height / 2.0;
+
+    final minClearance = math.max(0.45, weightHalfW + 0.15);
+    final maxEdge = math.max(minClearance, beamHalfW - weightHalfW - 0.05);
+
+    final isLeft = weightId.contains('left') ||
+        (!weightId.contains('right') && weightSpec.x < 0);
+    final clampedX = isLeft
+        ? desiredLocalX.clamp(-maxEdge, -minClearance)
+        : desiredLocalX.clamp(minClearance, maxEdge);
+
+    final oldJoint = _leverWeldJoints.remove(weightId);
+    if (oldJoint != null) {
+      _world.destroyJoint(oldJoint);
+    }
+
+    final newWorldCenter =
+        beamBody.worldPoint(Vector2(clampedX, beamHalfH + weightHalfH));
+    weightBody.setTransform(newWorldCenter, beamBody.angle);
+    weightBody.linearVelocity = Vector2.zero();
+    weightBody.angularVelocity = beamBody.angularVelocity;
+
+    final weldWorldAnchor = beamBody.worldPoint(Vector2(clampedX, beamHalfH));
+    final def = WeldJointDef()
+      ..initialize(beamBody, weightBody, weldWorldAnchor)
+      ..collideConnected = false;
+    final newJoint = WeldJoint(def);
+    _world.createJoint(newJoint);
+    _leverWeldJoints[weightId] = newJoint;
+
+    beamBody.setAwake(true);
+    weightBody.setAwake(true);
+
+    final updatedWeightSpec = weightSpec.copyWith(x: clampedX);
+    _specs[weightId] = updatedWeightSpec;
+    final updatedBodies = _scene.bodies
+        .map((b) => b.id == weightId ? updatedWeightSpec : b)
+        .toList();
+    final updatedJoints = _scene.joints.map((j) {
+      if (j.type == 'weld' && j.bodyB == weightId) {
+        return PhysicsJoint(
+          id: j.id,
+          type: j.type,
+          bodyA: j.bodyA,
+          bodyB: j.bodyB,
+          anchorA: [clampedX, beamHalfH],
+          anchorB: j.anchorB,
+          groundAnchorA: j.groundAnchorA,
+          groundAnchorB: j.groundAnchorB,
+          ratio: j.ratio,
+          length: j.length,
+        );
+      }
+      return j;
+    }).toList();
+    _scene = _scene.copyWith(bodies: updatedBodies, joints: updatedJoints);
+    return true;
+  }
+
+  /// Live lever arm lengths and torques for the lever scenario HUD & ruler overlay.
+  LeverArmSnapshot? getLeverArmSnapshot() {
+    if (_scene.category != 'lever') return null;
+    final beamBody = _bodies['beam'];
+    final beamSpec = _specs['beam'];
+    if (beamBody == null || beamSpec == null) return null;
+
+    final g = _scene.world.gravity;
+    String? leftId;
+    String? rightId;
+    double leftArm = 0.0;
+    double rightArm = 0.0;
+    double leftTorque = 0.0;
+    double rightTorque = 0.0;
+
+    for (final entry in _bodies.entries) {
+      final id = entry.key;
+      final body = entry.value;
+      if (id == 'beam' || body.bodyType != BodyType.dynamic) continue;
+      final spec = _specs[id];
+      final mass = spec?.mass ?? body.mass;
+      final localX = beamBody.localPoint(body.position).x;
+      if (localX < 0) {
+        leftId ??= id;
+        final arm = localX.abs();
+        leftArm = math.max(leftArm, arm);
+        leftTorque += arm * mass * g;
+      } else {
+        rightId ??= id;
+        final arm = localX.abs();
+        rightArm = math.max(rightArm, arm);
+        rightTorque += arm * mass * g;
+      }
+    }
+
+    return LeverArmSnapshot(
+      beamPosition: Vector2.copy(beamBody.position),
+      beamAngle: beamBody.angle,
+      beamHalfWidth: beamSpec.width / 2.0,
+      beamHalfHeight: beamSpec.height / 2.0,
+      leftWeightId: leftId,
+      rightWeightId: rightId,
+      leftArmM: leftArm,
+      rightArmM: rightArm,
+      leftTorqueNm: leftTorque,
+      rightTorqueNm: rightTorque,
+      slidingWeightId: _slidingLeverWeightId,
+    );
+  }
+
+  /// Live momentum & kinetic-energy conservation metrics for the collision scenario HUD.
+  CollisionMetrics? getCollisionMetrics() {
+    if (_scene.category != 'collision') return null;
+    double currentP = 0.0;
+    double currentEk = 0.0;
+    double restitution = 1.0;
+    bool foundDynamic = false;
+
+    for (final entry in _bodies.entries) {
+      final body = entry.value;
+      if (body.bodyType != BodyType.dynamic) continue;
+      final spec = _specs[entry.key];
+      if (!foundDynamic && spec != null) {
+        restitution = spec.restitution;
+        foundDynamic = true;
+      }
+      final m = body.mass;
+      currentP += m * body.linearVelocity.x;
+      currentEk += 0.5 * m * body.linearVelocity.length2;
+    }
+
+    return CollisionMetrics(
+      initialMomentum: _initialMomentumX,
+      currentMomentum: currentP,
+      initialKineticEnergy: _initialKineticEnergy,
+      currentKineticEnergy: currentEk,
+      restitution: restitution,
+    );
   }
 
   // --- Render Snapshots & Telemetry ---
@@ -632,6 +1065,9 @@ class MechanicsEngine {
       final speedSq = vel.length2;
       final ek = 0.5 * m * speedSq;
       final ep = m * g * math.max(0.0, body.position.y + 3.4);
+      final decomposition = body.bodyType == BodyType.dynamic && m > 0
+          ? _computeForceDecomposition(body, spec, m, g)
+          : null;
 
       result.add(
         BodySnapshot(
@@ -642,6 +1078,7 @@ class MechanicsEngine {
           acceleration: acc,
           gravityForce: Vector2(0, -m * g),
           netForce: acc * m,
+          decomposition: decomposition,
           worldVertices: worldVerts,
           kineticEnergy: ek,
           potentialEnergy: ep,
@@ -649,6 +1086,177 @@ class MechanicsEngine {
       );
     }
     return result;
+  }
+
+  ForceDecomposition? _computeForceDecomposition(
+    Body body,
+    PhysicsBody spec,
+    double m,
+    double g,
+  ) {
+    switch (_scene.category) {
+      case 'inclined_plane':
+        final ramp = _firstOrNull(
+          _scene.bodies.where((b) => b.bodyType == 'static' && b.shape == 'polygon'),
+        );
+        if (ramp == null) return null;
+        final geom = _computeRampGeometry(ramp);
+        final rampRight = ramp.x + geom.width / 2.0;
+        // Show ramp decomposition while the block is on/near the inclined slope
+        if (body.position.x > rampRight + 0.35 || body.position.y <= ramp.y + 0.12) {
+          return null;
+        }
+        final theta = geom.thetaRad;
+        final uSlope = Vector2(math.cos(theta), -math.sin(theta));
+        final nUp = Vector2(math.sin(theta), math.cos(theta));
+
+        final gParallelMag = m * g * math.sin(theta);
+        final gPerpMag = m * g * math.cos(theta);
+        final gParallel = uSlope * gParallelMag;
+        final gPerp = -nUp * gPerpMag;
+        final normal = nUp * gPerpMag;
+
+        final mu = spec.friction.clamp(0.0, 2.0);
+        final maxFriction = mu * gPerpMag;
+        final vAlong = body.linearVelocity.dot(uSlope);
+        Vector2 frictionVec;
+        if (vAlong > 0.05) {
+          frictionVec = -uSlope * maxFriction;
+        } else if (vAlong < -0.05) {
+          frictionVec = uSlope * maxFriction;
+        } else {
+          frictionVec = -uSlope * math.min(gParallelMag, maxFriction);
+        }
+
+        return ForceDecomposition(
+          axisA: gParallel,
+          axisB: gPerp,
+          axisALabel: 'G∥',
+          axisBLabel: 'G⊥',
+          angleRad: theta,
+          reactionForces: [
+            ForceVectorSpec(symbol: 'N', force: normal, kind: 'normal'),
+            if (frictionVec.length > 0.08)
+              ForceVectorSpec(symbol: 'f', force: frictionVec, kind: 'friction'),
+          ],
+        );
+
+      case 'pendulum':
+        final joint = _firstOrNull(
+          _scene.joints.where((j) => j.type == 'distance' && j.bodyB == spec.id),
+        );
+        if (joint == null) return null;
+        final pivotBody = _bodies[joint.bodyA];
+        if (pivotBody == null) return null;
+        final pivotPt = pivotBody.worldPoint(
+          Vector2(joint.anchorA[0], joint.anchorA[1]),
+        );
+        final rVec = body.position - pivotPt;
+        final rLen = rVec.length;
+        if (rLen < 0.2) return null;
+
+        final rOut = rVec / rLen;
+        final rIn = -rOut;
+        final gVec = Vector2(0, -m * g);
+        final gRadMag = gVec.dot(rOut);
+        final gRad = rOut * gRadMag;
+        final gTan = gVec - gRad;
+        final phi = math.acos((-rOut.y).clamp(-1.0, 1.0));
+        final tMag = math.max(0.0, gRadMag + m * body.linearVelocity.length2 / rLen);
+
+        return ForceDecomposition(
+          axisA: gTan,
+          axisB: gRad,
+          axisALabel: 'G_t',
+          axisBLabel: 'G_r',
+          angleRad: phi,
+          reactionForces: [
+            ForceVectorSpec(symbol: 'T', force: rIn * tMag, kind: 'tension'),
+          ],
+        );
+
+      case 'pulley':
+        final dynamics = _scene.bodies.where((b) => b.bodyType == 'dynamic').toList();
+        if (dynamics.length < 2) return null;
+        final mA = dynamics[0].mass;
+        final mB = dynamics[1].mass;
+        final sum = mA + mB;
+        if (sum <= 0) return null;
+        final tMag = 2.0 * mA * mB * g / sum;
+        return ForceDecomposition(
+          reactionForces: [
+            ForceVectorSpec(symbol: 'T', force: Vector2(0, tMag), kind: 'tension'),
+          ],
+        );
+
+      case 'spring':
+        final joint = _firstOrNull(
+          _scene.joints.where((j) => j.type == 'spring' && j.bodyB == spec.id),
+        );
+        if (joint == null) return null;
+        final anchorBody = _bodies[joint.bodyA];
+        if (anchorBody == null) return null;
+        final pA = anchorBody.worldPoint(
+          Vector2(joint.anchorA[0], joint.anchorA[1]),
+        );
+        final pB = body.worldPoint(Vector2(joint.anchorB[0], joint.anchorB[1]));
+        final delta = pB - pA;
+        final dist = delta.length;
+        if (dist < 1e-4) return null;
+        final k = joint.ratio > 0 ? joint.ratio : 25.0;
+        final restLen =
+            (joint.length != null && joint.length! > 0.1) ? joint.length! : 1.8;
+        final elasticForce = (delta / dist) * (-k * (dist - restLen));
+        return ForceDecomposition(
+          reactionForces: [
+            ForceVectorSpec(symbol: 'F_弹', force: elasticForce, kind: 'tension'),
+          ],
+        );
+
+      default:
+        return null;
+    }
+  }
+
+  /// Analytical parabola guide points for the projectile scenario.
+  List<Vector2> computeTheoreticalParabola() {
+    if (_scene.category != 'projectile') return const [];
+    final proj = _firstOrNull(_scene.bodies.where((b) => b.bodyType == 'dynamic'));
+    if (proj == null) return const [];
+    final ground = _firstOrNull(_scene.bodies.where((b) => b.id == 'ground'));
+    final groundTopY = ground != null ? (ground.y + ground.height / 2.0) : -2.02;
+    final g = _scene.world.gravity;
+    if (g <= 0.05) return const [];
+
+    final h0 = math.max(0.0, (proj.y - proj.radius) - groundTopY);
+    final disc = proj.vy * proj.vy + 2.0 * g * h0;
+    final totalT = (proj.vy + math.sqrt(math.max(0.0, disc))) / g;
+    if (totalT <= 0.02) return const [];
+
+    const steps = 36;
+    final pts = <Vector2>[];
+    for (var i = 0; i <= steps; i++) {
+      final t = totalT * (i / steps);
+      final x = proj.x + proj.vx * t;
+      final y = proj.y + proj.vy * t - 0.5 * g * t * t;
+      pts.add(Vector2(x, y));
+    }
+    return pts;
+  }
+
+  /// Static equilibrium center-Y for the vertical spring oscillator.
+  double? get springEquilibriumY {
+    if (_scene.category != 'spring') return null;
+    final joint = _firstOrNull(_scene.joints.where((j) => j.type == 'spring'));
+    if (joint == null) return null;
+    final anchor = _firstOrNull(_scene.bodies.where((b) => b.id == joint.bodyA));
+    final osc = _firstOrNull(_scene.bodies.where((b) => b.id == joint.bodyB));
+    if (anchor == null || osc == null) return null;
+    final k = joint.ratio > 0 ? joint.ratio : 25.0;
+    final restLen = (joint.length != null && joint.length! > 0.1) ? joint.length! : 1.8;
+    final anchorY = anchor.y + joint.anchorA[1];
+    final eqStretch = _scene.world.gravity > 0 ? (osc.mass * _scene.world.gravity / k) : 0.0;
+    return anchorY - restLen - eqStretch - joint.anchorB[1];
   }
 
   List<JointSnapshot> getJointSnapshots() {
@@ -720,6 +1328,13 @@ class MechanicsEngine {
         final v2p = (b1.mass * b1.vx + b2.mass * b2.vx + b1.mass * e * (b1.vx - b2.vx)) / sum;
         return "理论碰后 v₁' = ${v1p.toStringAsFixed(2)} m/s · v₂' = ${v2p.toStringAsFixed(2)} m/s";
       case 'lever':
+        final lever = getLeverArmSnapshot();
+        if (lever != null) {
+          final dir = lever.isBalanced
+              ? '平衡'
+              : (lever.netTorqueNm > 0 ? '向左倾斜' : '向右倾斜');
+          return 'L₁=${lever.leftArmM.toStringAsFixed(2)}m · L₂=${lever.rightArmM.toStringAsFixed(2)}m · 净力矩 τ=${lever.netTorqueNm.abs().toStringAsFixed(1)} N·m ($dir)';
+        }
         final beam = _firstOrNull(_scene.bodies.where((b) => b.id == 'beam'));
         final pivotX = beam?.x ?? 0.0;
         double netTorque = 0.0;
@@ -732,6 +1347,26 @@ class MechanicsEngine {
             ? '平衡'
             : (netTorque > 0 ? '向左倾斜' : '向右倾斜');
         return '净力矩 τ = ${netTorque.abs().toStringAsFixed(1)} N·m ($dir)';
+      case 'projectile':
+        final proj = _firstOrNull(_scene.bodies.where((b) => b.bodyType == 'dynamic'));
+        if (proj == null || g <= 0.05) return null;
+        final ground = _firstOrNull(_scene.bodies.where((b) => b.id == 'ground'));
+        final groundTopY = ground != null ? (ground.y + ground.height / 2.0) : -2.02;
+        final h0 = math.max(0.0, (proj.y - proj.radius) - groundTopY);
+        final tFlight = (proj.vy + math.sqrt(math.max(0.0, proj.vy * proj.vy + 2 * g * h0))) / g;
+        final range = proj.vx * tFlight;
+        final hMax = h0 + (proj.vy > 0 ? (proj.vy * proj.vy) / (2 * g) : 0.0);
+        return '理论射程 R = ${range.toStringAsFixed(2)} m · 最大高度 H = ${hMax.toStringAsFixed(2)} m · 飞行 ${tFlight.toStringAsFixed(2)} s';
+      case 'spring':
+        final joint = _firstOrNull(_scene.joints.where((j) => j.type == 'spring'));
+        final osc = _firstOrNull(_scene.bodies.where((b) => b.id == 'oscillator'));
+        if (joint == null || osc == null || joint.ratio <= 0 || osc.mass <= 0) {
+          return null;
+        }
+        final k = joint.ratio;
+        final period = 2.0 * math.pi * math.sqrt(osc.mass / k);
+        final eqStretch = g > 0 ? (osc.mass * g / k) : 0.0;
+        return '理论周期 T = ${period.toStringAsFixed(2)} s · 平衡伸长 Δx = ${eqStretch.toStringAsFixed(2)} m';
       default:
         return null;
     }

@@ -174,6 +174,9 @@ class _CircuitPainter extends CustomPainter {
       }
     }
 
+    // Draw virtual Ammeter (A) on the main return wire & Voltmeter (V) near source
+    _drawVirtualMeters(canvas);
+
     // Bottom hint matching editorial style
     final switches = engine.switches;
     final hintText = switches.isNotEmpty
@@ -317,13 +320,109 @@ class _CircuitPainter extends CustomPainter {
     );
 
     final isHorizontal = (p2.dx - p1.dx).abs() > (p2.dy - p1.dy).abs();
-    final labelOffset = isHorizontal ? const Offset(0, -28) : const Offset(48, 0);
+    final labelOffset = isHorizontal ? const Offset(0, -28) : const Offset(54, 0);
     final vDrop = e.voltageDropV.abs().toStringAsFixed(1);
+    final iMa = (e.currentA.abs() * 1000).toStringAsFixed(1);
+    final badgeText = engine.resistors.length >= 3
+        ? '${e.id} ${e.value.toStringAsFixed(0)}Ω\n${vDrop}V · ${iMa}mA'
+        : '${e.id} ${e.value.toStringAsFixed(0)}Ω (${vDrop}V)';
     _drawBadge(
       canvas,
-      '${e.id} ${e.value.toStringAsFixed(0)}Ω (${vDrop}V)',
+      badgeText,
       mid + labelOffset,
       ManimColors.gold,
+      fontSize: engine.resistors.length >= 3 ? 9.5 : 10.5,
+    );
+  }
+
+  /// Renders circular laboratory Ammeter (A) on main return wire and Voltmeter (V)
+  /// across the DC source so students can read live main-branch current & terminal voltage.
+  void _drawVirtualMeters(Canvas canvas) {
+    final sources = engine.voltageSources;
+    if (sources.isEmpty) return;
+
+    // 1. Ammeter (A) centered on the bottom return wire connected to source negative terminal
+    final src = sources.first;
+    final negKey = '${src.x1.round()},${src.y1.round()}';
+    CircuitElement? mainReturnWire;
+    for (final e in engine.elements) {
+      if (e.type != CircuitComponentType.wire) continue;
+      final k1 = '${e.x1.round()},${e.y1.round()}';
+      final k2 = '${e.x2.round()},${e.y2.round()}';
+      if (k1 == negKey || k2 == negKey) {
+        mainReturnWire = e;
+        break;
+      }
+    }
+
+    if (mainReturnWire != null) {
+      final p1 = transform.toScreen(mainReturnWire.x1, mainReturnWire.y1);
+      final p2 = transform.toScreen(mainReturnWire.x2, mainReturnWire.y2);
+      final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+      final active = engine.totalCurrentA > 1e-4;
+      _drawMeterDial(
+        canvas,
+        center: mid,
+        symbol: 'A',
+        reading: '${(engine.totalCurrentA * 1000).toStringAsFixed(1)}mA',
+        ringColor: active ? ManimColors.teal : ManimColors.muted,
+        readingOffset: const Offset(0, 24),
+      );
+    }
+
+    // 2. Voltmeter (V) alongside the DC voltage source
+    final sp1 = transform.toScreen(src.x1, src.y1);
+    final sp2 = transform.toScreen(src.x2, src.y2);
+    final sMid = Offset((sp1.dx + sp2.dx) / 2, (sp1.dy + sp2.dy) / 2);
+    final vCenter = sMid + const Offset(-42, 26);
+    _drawMeterDial(
+      canvas,
+      center: vCenter,
+      symbol: 'V',
+      reading: '${engine.totalVoltageV.toStringAsFixed(1)}V',
+      ringColor: ManimColors.gold,
+      readingOffset: const Offset(0, 22),
+      radius: 12.0,
+    );
+  }
+
+  void _drawMeterDial(
+    Canvas canvas, {
+    required Offset center,
+    required String symbol,
+    required String reading,
+    required Color ringColor,
+    required Offset readingOffset,
+    double radius = 14.0,
+  }) {
+    canvas.drawCircle(center, radius, Paint()..color = ManimColors.bg);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..color = ringColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.9,
+    );
+    final tp = TextPainter(
+      text: TextSpan(
+        text: symbol,
+        style: TextStyle(
+          color: ringColor,
+          fontSize: radius * 0.85,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - tp.height / 2));
+
+    _drawBadge(
+      canvas,
+      reading,
+      center + readingOffset,
+      ringColor,
+      fontSize: 9.5,
     );
   }
 

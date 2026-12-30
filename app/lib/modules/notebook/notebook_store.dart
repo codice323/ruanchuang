@@ -91,6 +91,16 @@ class ExperimentConfig {
                       .round()
                 : control.currentValue.toStringAsFixed(6),
           ),
+        if (scene.category == 'lever')
+          for (final joint in scene.joints)
+            if (joint.type == 'weld' &&
+                joint.bodyA == 'beam' &&
+                joint.anchorA.isNotEmpty)
+              'lever-arm:${joint.bodyB}': (
+                label: joint.anchorA.first < 0 ? '左力臂' : '右力臂',
+                value: '${joint.anchorA.first.abs().toStringAsFixed(2)} m',
+                key: (joint.anchorA.first * 100).round(),
+              ),
       };
     }
     return {

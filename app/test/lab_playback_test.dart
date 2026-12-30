@@ -44,6 +44,9 @@ void main() {
       await _pumpFrames(tester);
       expect(engine.elapsedTime, greaterThan(0));
       expect(find.text('暂停'), findsOneWidget);
+      await tester.tap(find.text('锁对照'));
+      await tester.pump();
+      expect(engine.ghostBaseline?.speedHistory, isNotEmpty);
 
       final angle = await _findSlider(tester, '斜面倾角');
       angle.onChanged!(45);
@@ -56,6 +59,8 @@ void main() {
       );
       expect(engine.elapsedTime, 0);
       expect(start, findsOneWidget);
+      expect(find.text('清对照'), findsOneWidget);
+      expect(engine.ghostBaseline?.speedHistory, isNotEmpty);
 
       await tester.tap(start);
       await _pumpFrames(tester);
@@ -65,6 +70,7 @@ void main() {
       await _pumpFrames(tester);
       expect(engine.scene.category, 'pulley');
       expect(engine.elapsedTime, 0);
+      expect(engine.ghostBaseline, isNull);
       expect(start, findsOneWidget);
     },
   );

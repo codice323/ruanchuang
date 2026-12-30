@@ -101,6 +101,6 @@ void main() {
     );
 
     final scenes = await service.fetchPresets();
-    expect(scenes.length, 6);
+    expect(scenes.length, 9);
   });
 }

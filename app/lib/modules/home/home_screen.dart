@@ -155,7 +155,7 @@ class _HomeScreenState extends State<HomeScreen> {
               _buildEntryCard(
                 number: '02',
                 title: '仿真场景',
-                description: '六大物理实验，实时交互仿真',
+                description: '经典物理实验，实时交互仿真',
                 icon: Icons.science_outlined,
                 accent: ManimColors.teal,
                 onTap: _openLab,
