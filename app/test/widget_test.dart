@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:physsnap/main.dart';
 import 'package:physsnap/modules/simulation/simulation_port.dart';
@@ -332,6 +333,157 @@ void main() {
     final inelastic = engine.getCollisionMetrics()!;
     expect(inelastic.currentMomentum, closeTo(10.0, 0.35));
     expect(inelastic.energyLossPct, closeTo(60.0, 5.0));
+  });
+
+  test('Canvas hitTestBody and hitTestElement accurately detect drawn objects', () {
+    const canvasSize = Size(400, 320);
+
+    // 1. Mechanics hit-testing on inclined plane (dynamic block vs static ramp vs sky)
+    final incline = buildDefaultPresetScenes()
+        .firstWhere((s) => s.category == 'inclined_plane');
+    final mEngine = MechanicsEngine(incline);
+    final snaps = mEngine.getBodySnapshots();
+    final block = snaps.firstWhere((b) => b.spec.id == 'block_a');
+    final blockScreen = MechanicsCanvas.toScreen(
+      block.position,
+      canvasSize,
+      category: incline.category,
+    );
+
+    expect(
+      MechanicsCanvas.hitTestBody(mEngine, blockScreen, canvasSize),
+      equals('block_a'),
+    );
+    expect(
+      MechanicsCanvas.hitTestBody(
+        mEngine,
+        blockScreen,
+        canvasSize,
+        includeStatic: false,
+      ),
+      equals('block_a'),
+    );
+
+    // Ramp interior centroid: hit when includeStatic=true, ignored when includeStatic=false
+    final ramp = snaps.firstWhere((b) => b.spec.bodyType == 'static');
+    final rampCenterWorld = (ramp.worldVertices[0] +
+            ramp.worldVertices[1] +
+            ramp.worldVertices[2]) /
+        3.0;
+    final rampScreen = MechanicsCanvas.toScreen(
+      rampCenterWorld,
+      canvasSize,
+      category: incline.category,
+    );
+    expect(
+      MechanicsCanvas.hitTestBody(mEngine, rampScreen, canvasSize),
+      equals(ramp.spec.id),
+    );
+    expect(
+      MechanicsCanvas.hitTestBody(
+        mEngine,
+        rampScreen,
+        canvasSize,
+        includeStatic: false,
+      ),
+      isNull,
+    );
+
+    // Empty top-right sky must return null
+    expect(
+      MechanicsCanvas.hitTestBody(
+        mEngine,
+        const Offset(390, 12),
+        canvasSize,
+      ),
+      isNull,
+    );
+
+    // 2. Circuit hit-testing on series circuit (switch S1 vs resistor vs empty corner)
+    final circuit = buildDefaultPresetScenes()
+        .firstWhere((s) => s.engine == 'circuit_js');
+    final cEngine = CircuitEngine(circuit.circuitNetlist);
+    expect(
+      CircuitCanvas.hitTestElement(cEngine, const Offset(8, 8), canvasSize),
+      isNull,
+    );
+    // Find switch screen center by verifying hitTestElement returns switch id somewhere near top-center
+    String? foundSwitch;
+    for (double x = 80; x <= 320; x += 12) {
+      for (double y = 40; y <= 280; y += 12) {
+        final hit = CircuitCanvas.hitTestElement(
+          cEngine,
+          Offset(x, y),
+          canvasSize,
+          switchesOnly: true,
+        );
+        if (hit != null) {
+          foundSwitch = hit;
+          break;
+        }
+      }
+      if (foundSwitch != null) break;
+    }
+    expect(foundSwitch, equals('S1'));
+  });
+
+  testWidgets('Decoupled MechanicsOverlay and CircuitOverlay render cleanly',
+      (tester) async {
+    final incline = buildDefaultPresetScenes()
+        .firstWhere((s) => s.category == 'inclined_plane');
+    final mEngine = MechanicsEngine(incline);
+    final circuit = buildDefaultPresetScenes()
+        .firstWhere((s) => s.engine == 'circuit_js');
+    final cEngine = CircuitEngine(circuit.circuitNetlist);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              SizedBox(
+                width: 360,
+                height: 220,
+                child: Stack(
+                  children: [
+                    MechanicsCanvas(
+                      engine: mEngine,
+                      showVectors: true,
+                      showTrails: true,
+                      showOverlay: false,
+                      onInteractionChanged: () {},
+                    ),
+                    MechanicsOverlay(
+                      engine: mEngine,
+                      showVectors: true,
+                      zoomScale: 2.5,
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                width: 360,
+                height: 220,
+                child: Stack(
+                  children: [
+                    CircuitCanvas(
+                      engine: cEngine,
+                      showOverlay: false,
+                      onSwitchToggled: (_) {},
+                    ),
+                    CircuitOverlay(engine: cEngine),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(MechanicsOverlay), findsOneWidget);
+    expect(find.byType(CircuitOverlay), findsOneWidget);
   });
 
   testWidgets('PhysSnapApp opens on HomeScreen and lab is reachable',
