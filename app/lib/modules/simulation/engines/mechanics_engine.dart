@@ -174,6 +174,15 @@ class MechanicsEngine {
   double _initialMomentumX = 0.0;
   double _initialKineticEnergy = 0.0;
 
+  // Backend motion.py compatibility (real-meter -> stage-unit display scale &
+  // synthesized runtime joints kept out of serialized _scene.joints).
+  double _motionScale = 1.0;
+  double _motionProjectileStartX = 0.0;
+  double _motionProjectileStartY = 0.0;
+  double _motionProjectileGroundY = -2.2;
+  bool _motionSpringHorizontal = false;
+  List<PhysicsJoint> _activeJoints = const [];
+
   double elapsedTime = 0.0;
   double timeScale = 1.0;
   bool isRunning = true;
@@ -185,6 +194,11 @@ class MechanicsEngine {
   PhysicsSceneDSL get scene => _scene;
   bool get hasGhostBaseline => ghostBaseline != null;
   bool get isSlidingLeverWeight => _slidingLeverWeightId != null;
+  double get displayScalePerMeter => _motionScale;
+  bool get _isBackendMotionProjectile =>
+      _scene.category == 'projectile' && _scene.motion != null;
+  bool get _isBackendMotionSpring =>
+      _scene.category == 'spring' && _scene.motion != null;
 
   void loadScene(PhysicsSceneDSL newScene, {bool autoPlay = true}) {
     _scene = newScene;
@@ -241,9 +255,17 @@ class MechanicsEngine {
         return 'L';
       case 'vx':
       case 'launch_speed':
+      case 'speed_ms':
         return 'v₀';
+      case 'height_m':
+        return 'h';
+      case 'mass_kg':
+        return 'm';
       case 'stiffness':
+      case 'stiffness_n_m':
         return 'k';
+      case 'amplitude_m':
+        return 'A';
       case 'restitution':
         return 'e';
       default:
@@ -276,9 +298,56 @@ class MechanicsEngine {
     WorldConfig updatedWorld = _scene.world;
     List<PhysicsBody> updatedBodies = List<PhysicsBody>.from(_scene.bodies);
     List<PhysicsJoint> updatedJoints = List<PhysicsJoint>.from(_scene.joints);
+    Map<String, dynamic>? updatedMotion = _scene.motion != null
+        ? Map<String, dynamic>.from(_scene.motion!)
+        : null;
 
     if (control.property == 'gravity' || control.targetId == 'world') {
       updatedWorld = _scene.world.copyWith(gravity: newValue);
+    } else if (control.targetId == 'motion' ||
+        control.property == 'height_m' ||
+        control.property == 'speed_ms' ||
+        control.property == 'mass_kg' ||
+        control.property == 'stiffness_n_m' ||
+        control.property == 'amplitude_m') {
+      updatedMotion ??= <String, dynamic>{};
+      updatedMotion[control.property] = newValue;
+      // Keep serialized body fields consistent with backend motion.py
+      if (_scene.category == 'projectile') {
+        final h = (updatedMotion['height_m'] as num?)?.toDouble() ?? 5.0;
+        final v0 = (updatedMotion['speed_ms'] as num?)?.toDouble() ?? 6.0;
+        final dirSign = (updatedMotion['direction'] as String? ?? 'right') == 'left'
+            ? -1.0
+            : 1.0;
+        updatedBodies = _scene.bodies.map((b) {
+          if (b.bodyType == 'dynamic') {
+            return b.copyWith(y: h, vx: dirSign * v0, vy: 0.0);
+          }
+          return b;
+        }).toList();
+      } else if (_scene.category == 'spring') {
+        final m = (updatedMotion['mass_kg'] as num?)?.toDouble() ?? 1.0;
+        final k = (updatedMotion['stiffness_n_m'] as num?)?.toDouble() ?? 40.0;
+        final amp = (updatedMotion['amplitude_m'] as num?)?.toDouble() ?? 0.1;
+        final initState = _computeBackendSpringInitialState(
+          updatedMotion,
+          _scene.exam,
+        );
+        updatedBodies = _scene.bodies.map((b) {
+          if (b.bodyType == 'dynamic') {
+            return b.copyWith(
+              mass: m,
+              x: initState.worldX,
+              y: initState.worldY,
+              vx: initState.worldVx,
+              vy: initState.worldVy,
+            );
+          }
+          return b;
+        }).toList();
+        // Silence unused warnings while keeping formula check readable
+        assert(k > 0 && amp >= 0);
+      }
     } else if (control.property == 'stiffness') {
       updatedJoints = _scene.joints.map((j) {
         if (j.id == control.targetId || j.type == 'spring') {
@@ -389,11 +458,15 @@ class MechanicsEngine {
       bodies: updatedBodies,
       joints: updatedJoints,
       controls: updatedControls,
+      motion: updatedMotion,
     );
+    if (!_isBackendMotionSpring) {
+      _activeJoints = _scene.joints;
+    }
 
     // Live in-place update for gravity/stiffness/mass in pendulum/lever/spring, or clean rebuild
-    // when geometry/initial conditions (angle, friction, vx, launch_speed, restitution, length) change.
-    if (control.property == 'gravity') {
+    // when geometry/initial conditions (angle, friction, vx, launch_speed, restitution, length, motion) change.
+    if (control.property == 'gravity' && !_isBackendMotionProjectile) {
       _world.gravity = Vector2(0, -newValue);
       for (final body in _bodies.values) {
         body.setAwake(true);
@@ -425,6 +498,62 @@ class MechanicsEngine {
     return formatControlChange(control, oldValue, newValue);
   }
 
+  ({
+    double worldX,
+    double worldY,
+    double worldVx,
+    double worldVy,
+    bool horizontal,
+    double mass,
+    double stiffness,
+    double amplitude,
+  }) _computeBackendSpringInitialState(
+    Map<String, dynamic> motion,
+    Map<String, dynamic>? exam,
+  ) {
+    final m = math.max(1e-4, (motion['mass_kg'] as num?)?.toDouble() ?? 1.0);
+    final k = math.max(1e-4, (motion['stiffness_n_m'] as num?)?.toDouble() ?? 40.0);
+    final amp = math.max(1e-4, (motion['amplitude_m'] as num?)?.toDouble() ?? 0.1);
+    final axis = motion['axis'] as String? ?? 'horizontal';
+    final horizontal = axis == 'horizontal';
+    final startSign = (motion['start'] as String? ?? 'positive') == 'negative'
+        ? -1.0
+        : 1.0;
+    final graphStart = exam?['graph_start'] as String? ?? '';
+    final posAxis =
+        exam?['positive_axis'] as String? ?? (horizontal ? 'right' : 'down');
+
+    final omega = math.sqrt(k / m);
+    final signedAmp = amp * startSign;
+    final x0 = graphStart.startsWith('cross_') ? 0.0 : signedAmp;
+    final v0 = graphStart.startsWith('cross_') ? signedAmp * omega : 0.0;
+
+    if (horizontal) {
+      final axisDir = posAxis == 'left' ? -1.0 : 1.0;
+      return (
+        worldX: axisDir * x0,
+        worldY: 0.0,
+        worldVx: axisDir * v0,
+        worldVy: 0.0,
+        horizontal: true,
+        mass: m,
+        stiffness: k,
+        amplitude: amp,
+      );
+    }
+    final axisDir = posAxis == 'up' ? 1.0 : -1.0;
+    return (
+      worldX: 0.0,
+      worldY: axisDir * x0,
+      worldVx: 0.0,
+      worldVy: axisDir * v0,
+      horizontal: false,
+      mass: m,
+      stiffness: k,
+      amplitude: amp,
+    );
+  }
+
   void _rebuildWorld() {
     _world = World(Vector2(0, -_scene.world.gravity));
     _bodies.clear();
@@ -439,10 +568,23 @@ class MechanicsEngine {
     draggedBodyId = null;
     _initialMomentumX = 0.0;
     _initialKineticEnergy = 0.0;
+    _motionScale = 1.0;
+    _motionSpringHorizontal = false;
+    _activeJoints = _scene.joints;
     elapsedTime = 0.0;
 
     // Hidden static anchor body for MouseJoint dragging & invisible safety borders
     _groundAnchor = _world.createBody(BodyDef(type: BodyType.static));
+
+    if (_isBackendMotionProjectile) {
+      _buildBackendMotionProjectileWorld();
+      return;
+    }
+    if (_isBackendMotionSpring) {
+      _buildBackendMotionSpringWorld();
+      return;
+    }
+
     _addSafetyBoundaries();
 
     // Pre-calculate ramp geometry if inclined plane so dynamic blocks start cleanly on the slope
@@ -593,6 +735,207 @@ class MechanicsEngine {
     }
   }
 
+  /// Adapts backend `motion.py` projectile scenes (arbitrary real-world height_m & speed_ms)
+  /// onto the 10.6 × 7.8 stage via uniform spatial scaling so flight time is physically exact.
+  void _buildBackendMotionProjectileWorld() {
+    final motion = _scene.motion!;
+    final h = math.max(0.05, (motion['height_m'] as num?)?.toDouble() ?? 5.0);
+    final v0 = math.max(0.05, (motion['speed_ms'] as num?)?.toDouble() ?? 6.0);
+    final dirRight = (motion['direction'] as String? ?? 'right') != 'left';
+    final g = _scene.world.gravity > 0.05 ? _scene.world.gravity : 9.8;
+
+    final tFlight = math.sqrt(2.0 * h / g);
+    final range = v0 * tFlight;
+    _motionScale =
+        math.min(4.2 / math.max(h, 0.2), 7.2 / math.max(range, 0.4)).clamp(0.02, 4.0);
+
+    _world = World(Vector2(0, -g * _motionScale));
+    _groundAnchor = _world.createBody(BodyDef(type: BodyType.static));
+    _addSafetyBoundaries();
+
+    const groundCenterY = -2.4;
+    const groundHeight = 0.4;
+    _motionProjectileGroundY = groundCenterY + groundHeight / 2.0; // -2.2
+    const ballRadius = 0.26;
+    final hStage = h * _motionScale;
+    final rStage = range * _motionScale;
+    _motionProjectileStartX = dirRight ? (-rStage / 2.0) : (rStage / 2.0);
+    _motionProjectileStartY = _motionProjectileGroundY + ballRadius + hStage;
+
+    final groundSpec = const PhysicsBody(
+      id: '_motion_ground',
+      label: '水平地面',
+      shape: 'box',
+      bodyType: 'static',
+      x: 0.0,
+      y: groundCenterY,
+      width: 9.8,
+      height: groundHeight,
+      mass: 0.0,
+      friction: 0.4,
+      restitution: 0.15,
+      color: '#64748B',
+    );
+    _createRuntimeBody(groundSpec, isZeroDamping: false);
+
+    final rawBall = _firstOrNull(_scene.bodies.where((b) => b.bodyType == 'dynamic'));
+    final ballSpec = PhysicsBody(
+      id: rawBall?.id ?? 'ball',
+      label: rawBall?.label ?? '质点',
+      shape: 'circle',
+      bodyType: 'dynamic',
+      x: _motionProjectileStartX,
+      y: _motionProjectileStartY,
+      radius: ballRadius,
+      mass: (rawBall != null && rawBall.mass > 0) ? rawBall.mass : 1.0,
+      friction: 0.2,
+      restitution: 0.15,
+      vx: (dirRight ? v0 : -v0) * _motionScale,
+      vy: 0.0,
+      color: rawBall?.color ?? '#3B82F6',
+    );
+    _createRuntimeBody(ballSpec, isZeroDamping: true);
+  }
+
+  /// Adapts backend `motion.py` ideal SHM spring scenes (horizontal or vertical,
+  /// arbitrary amplitude_m & stiffness_n_m) with a synthesized helical spring anchor.
+  void _buildBackendMotionSpringWorld() {
+    final init = _computeBackendSpringInitialState(_scene.motion!, _scene.exam);
+    _motionSpringHorizontal = init.horizontal;
+    _motionScale = (1.65 / math.max(init.amplitude, 0.005)).clamp(0.4, 25.0);
+
+    // Ideal SHM around equilibrium (0, 0) -> zero net gravity bias & zero damping
+    _world = World(Vector2.zero());
+    _groundAnchor = _world.createBody(BodyDef(type: BodyType.static));
+
+    final rawOsc = _firstOrNull(_scene.bodies.where((b) => b.bodyType == 'dynamic'));
+    final oscId = rawOsc?.id ?? 'block';
+    const blockSize = 0.76;
+
+    if (init.horizontal) {
+      const anchorSpec = PhysicsBody(
+        id: '_motion_anchor',
+        label: '固定端',
+        shape: 'box',
+        bodyType: 'static',
+        x: -3.6,
+        y: 0.0,
+        width: 0.35,
+        height: 2.0,
+        mass: 0.0,
+        color: '#64748B',
+      );
+      _createRuntimeBody(anchorSpec, isZeroDamping: true);
+
+      const trackSpec = PhysicsBody(
+        id: '_motion_track',
+        label: '光滑水平轨道',
+        shape: 'box',
+        bodyType: 'static',
+        x: 0.0,
+        y: -0.52,
+        width: 7.5,
+        height: 0.18,
+        mass: 0.0,
+        friction: 0.0,
+        color: '#475569',
+      );
+      _createRuntimeBody(trackSpec, isZeroDamping: true);
+    } else {
+      const anchorSpec = PhysicsBody(
+        id: '_motion_anchor',
+        label: '固定端',
+        shape: 'box',
+        bodyType: 'static',
+        x: 0.0,
+        y: 2.9,
+        width: 3.0,
+        height: 0.26,
+        mass: 0.0,
+        color: '#64748B',
+      );
+      _createRuntimeBody(anchorSpec, isZeroDamping: true);
+    }
+
+    final oscSpec = PhysicsBody(
+      id: oscId,
+      label: rawOsc?.label ?? '振子',
+      shape: 'box',
+      bodyType: 'dynamic',
+      x: init.worldX * _motionScale,
+      y: init.worldY * _motionScale,
+      width: blockSize,
+      height: blockSize,
+      mass: init.mass,
+      friction: 0.0,
+      restitution: 0.0,
+      vx: init.worldVx * _motionScale,
+      vy: init.worldVy * _motionScale,
+      color: rawOsc?.color ?? '#3B82F6',
+    );
+    _createRuntimeBody(oscSpec, isZeroDamping: true, fixedRotation: true);
+
+    final restLen = init.horizontal
+        ? (3.6 - 0.175 - blockSize / 2.0)
+        : (2.9 - 0.13 - blockSize / 2.0);
+    _activeJoints = [
+      PhysicsJoint(
+        id: '_motion_spring_joint',
+        type: 'spring',
+        bodyA: '_motion_anchor',
+        bodyB: oscId,
+        anchorA: init.horizontal ? const [0.175, 0.0] : const [0.0, -0.13],
+        anchorB: init.horizontal
+            ? const [-blockSize / 2.0, 0.0]
+            : const [0.0, blockSize / 2.0],
+        ratio: init.stiffness,
+        length: restLen,
+      ),
+    ];
+  }
+
+  void _createRuntimeBody(
+    PhysicsBody spec, {
+    required bool isZeroDamping,
+    bool fixedRotation = false,
+  }) {
+    _specs[spec.id] = spec;
+    final bodyType = switch (spec.bodyType) {
+      'static' => BodyType.static,
+      'kinematic' => BodyType.kinematic,
+      _ => BodyType.dynamic,
+    };
+    final body = _world.createBody(
+      BodyDef(
+        type: bodyType,
+        position: Vector2(spec.x, spec.y),
+        linearVelocity: Vector2(spec.vx, spec.vy),
+        linearDamping: isZeroDamping ? 0.0 : 0.01,
+        angularDamping: isZeroDamping ? 0.0 : 0.02,
+        fixedRotation: fixedRotation && bodyType == BodyType.dynamic,
+      ),
+    );
+    final shape = _buildShape(spec, false, false);
+    final area = _estimateArea(spec);
+    final density = (bodyType == BodyType.dynamic && spec.mass > 0)
+        ? (spec.mass / area)
+        : 0.0;
+    body.createFixture(
+      FixtureDef(
+        shape,
+        density: density,
+        friction: spec.friction,
+        restitution: spec.restitution,
+      ),
+    );
+    _bodies[spec.id] = body;
+    _prevVelocities[spec.id] = Vector2(spec.vx, spec.vy);
+    _accelerations[spec.id] = Vector2.zero();
+    if (bodyType == BodyType.dynamic) {
+      trails[spec.id] = [Vector2(spec.x, spec.y)];
+    }
+  }
+
   void _addSafetyBoundaries() {
     // Invisible floor and side bumpers so objects stay in visible workspace
     final floorY = _scene.category == 'pulley' ? -2.8 : -3.4;
@@ -730,7 +1073,7 @@ class MechanicsEngine {
       }
 
       if (!recordedPrimary) {
-        primarySpeed = vel.length;
+        primarySpeed = vel.length / _motionScale;
         recordedPrimary = true;
       }
     }
@@ -746,7 +1089,7 @@ class MechanicsEngine {
   }
 
   void _applySpringForces() {
-    for (final j in _scene.joints) {
+    for (final j in _activeJoints) {
       if (j.type != 'spring') continue;
       final bodyA = _bodies[j.bodyA];
       final bodyB = _bodies[j.bodyB];
@@ -763,7 +1106,7 @@ class MechanicsEngine {
       final restLen = (j.length != null && j.length! > 0.1) ? j.length! : 1.8;
       final stretch = dist - restLen;
       final relVelAlong = (bodyB.linearVelocity - bodyA.linearVelocity).dot(dir);
-      const damping = 0.12;
+      final damping = _isBackendMotionSpring ? 0.0 : 0.12;
       final forceMag = -k * stretch - damping * relVelAlong;
       bodyB.applyForce(dir * forceMag);
     }
@@ -1036,6 +1379,7 @@ class MechanicsEngine {
       return j;
     }).toList();
     _scene = _scene.copyWith(bodies: updatedBodies, joints: updatedJoints);
+    _activeJoints = _scene.joints;
     return true;
   }
 
@@ -1129,8 +1473,8 @@ class MechanicsEngine {
       final id = entry.key;
       final body = entry.value;
       final spec = _specs[id]!;
-      final vel = Vector2.copy(body.linearVelocity);
-      final acc = Vector2.copy(_accelerations[id] ?? Vector2.zero());
+      final vel = Vector2.copy(body.linearVelocity) / _motionScale;
+      final acc = Vector2.copy(_accelerations[id] ?? Vector2.zero()) / _motionScale;
       final m = body.bodyType == BodyType.dynamic ? body.mass : 0.0;
 
       final worldVerts = <Vector2>[];
@@ -1145,7 +1489,11 @@ class MechanicsEngine {
 
       final speedSq = vel.length2;
       final ek = 0.5 * m * speedSq;
-      final ep = m * g * math.max(0.0, body.position.y + 3.4);
+      final ep = _isBackendMotionSpring
+          ? 0.0
+          : (_isBackendMotionProjectile
+              ? m * g * math.max(0.0, (body.position.y - _motionProjectileGroundY) / _motionScale)
+              : m * g * math.max(0.0, body.position.y + 3.4));
       final decomposition = body.bodyType == BodyType.dynamic && m > 0
           ? _computeForceDecomposition(body, spec, m, g)
           : null;
@@ -1157,7 +1505,7 @@ class MechanicsEngine {
           angle: body.angle,
           velocity: vel,
           acceleration: acc,
-          gravityForce: Vector2(0, -m * g),
+          gravityForce: _isBackendMotionSpring ? Vector2.zero() : Vector2(0, -m * g),
           netForce: acc * m,
           decomposition: decomposition,
           worldVertices: worldVerts,
@@ -1272,7 +1620,7 @@ class MechanicsEngine {
 
       case 'spring':
         final joint = _firstOrNull(
-          _scene.joints.where((j) => j.type == 'spring' && j.bodyB == spec.id),
+          _activeJoints.where((j) => j.type == 'spring' && j.bodyB == spec.id),
         );
         if (joint == null) return null;
         final anchorBody = _bodies[joint.bodyA];
@@ -1287,7 +1635,8 @@ class MechanicsEngine {
         final k = joint.ratio > 0 ? joint.ratio : 25.0;
         final restLen =
             (joint.length != null && joint.length! > 0.1) ? joint.length! : 1.8;
-        final elasticForce = (delta / dist) * (-k * (dist - restLen));
+        final realStretch = (dist - restLen) / _motionScale;
+        final elasticForce = (delta / dist) * (-k * realStretch);
         return ForceDecomposition(
           reactionForces: [
             ForceVectorSpec(symbol: 'F_弹', force: elasticForce, kind: 'tension'),
@@ -1302,12 +1651,33 @@ class MechanicsEngine {
   /// Analytical parabola guide points for the projectile scenario.
   List<Vector2> computeTheoreticalParabola() {
     if (_scene.category != 'projectile') return const [];
+    final g = _scene.world.gravity;
+    if (g <= 0.05) return const [];
+
+    if (_isBackendMotionProjectile) {
+      final motion = _scene.motion!;
+      final h = math.max(0.05, (motion['height_m'] as num?)?.toDouble() ?? 5.0);
+      final v0 = math.max(0.05, (motion['speed_ms'] as num?)?.toDouble() ?? 6.0);
+      final dirSign = (motion['direction'] as String? ?? 'right') == 'left'
+          ? -1.0
+          : 1.0;
+      final totalT = math.sqrt(2.0 * h / g);
+      if (totalT <= 0.01) return const [];
+      const steps = 36;
+      final pts = <Vector2>[];
+      for (var i = 0; i <= steps; i++) {
+        final t = totalT * (i / steps);
+        final x = _motionProjectileStartX + dirSign * v0 * _motionScale * t;
+        final y = _motionProjectileStartY - 0.5 * g * _motionScale * t * t;
+        pts.add(Vector2(x, y));
+      }
+      return pts;
+    }
+
     final proj = _firstOrNull(_scene.bodies.where((b) => b.bodyType == 'dynamic'));
     if (proj == null) return const [];
     final ground = _firstOrNull(_scene.bodies.where((b) => b.id == 'ground'));
     final groundTopY = ground != null ? (ground.y + ground.height / 2.0) : -2.02;
-    final g = _scene.world.gravity;
-    if (g <= 0.05) return const [];
 
     final h0 = math.max(0.0, (proj.y - proj.radius) - groundTopY);
     final disc = proj.vy * proj.vy + 2.0 * g * h0;
@@ -1325,10 +1695,13 @@ class MechanicsEngine {
     return pts;
   }
 
-  /// Static equilibrium center-Y for the vertical spring oscillator.
+  /// Static equilibrium center-Y for a vertical spring oscillator.
   double? get springEquilibriumY {
     if (_scene.category != 'spring') return null;
-    final joint = _firstOrNull(_scene.joints.where((j) => j.type == 'spring'));
+    if (_isBackendMotionSpring) {
+      return _motionSpringHorizontal ? null : 0.0;
+    }
+    final joint = _firstOrNull(_activeJoints.where((j) => j.type == 'spring'));
     if (joint == null) return null;
     final anchor = _firstOrNull(_scene.bodies.where((b) => b.id == joint.bodyA));
     final osc = _firstOrNull(_scene.bodies.where((b) => b.id == joint.bodyB));
@@ -1340,9 +1713,17 @@ class MechanicsEngine {
     return anchorY - restLen - eqStretch - joint.anchorB[1];
   }
 
+  /// Equilibrium center-X for a horizontal spring oscillator (e.g. backend motion SHM).
+  double? get springEquilibriumX {
+    if (_isBackendMotionSpring && _motionSpringHorizontal) {
+      return 0.0;
+    }
+    return null;
+  }
+
   List<JointSnapshot> getJointSnapshots() {
     final result = <JointSnapshot>[];
-    for (final j in _scene.joints) {
+    for (final j in _activeJoints) {
       final bodyA = _bodies[j.bodyA];
       final bodyB = _bodies[j.bodyB];
       if (bodyA == null || bodyB == null) continue;
@@ -1429,6 +1810,15 @@ class MechanicsEngine {
             : (netTorque > 0 ? '向左倾斜' : '向右倾斜');
         return '净力矩 τ = ${netTorque.abs().toStringAsFixed(1)} N·m ($dir)';
       case 'projectile':
+        if (_isBackendMotionProjectile && g > 0.05) {
+          final motion = _scene.motion!;
+          final h = math.max(0.05, (motion['height_m'] as num?)?.toDouble() ?? 5.0);
+          final v0 = math.max(0.05, (motion['speed_ms'] as num?)?.toDouble() ?? 6.0);
+          final tFlight = math.sqrt(2.0 * h / g);
+          final range = v0 * tFlight;
+          final vImpact = math.sqrt(v0 * v0 + (g * tFlight) * (g * tFlight));
+          return '理论射程 R = ${range.toStringAsFixed(2)} m · 飞行 ${tFlight.toStringAsFixed(2)} s · 落地速率 ${vImpact.toStringAsFixed(2)} m/s';
+        }
         final proj = _firstOrNull(_scene.bodies.where((b) => b.bodyType == 'dynamic'));
         if (proj == null || g <= 0.05) return null;
         final ground = _firstOrNull(_scene.bodies.where((b) => b.id == 'ground'));
@@ -1439,7 +1829,14 @@ class MechanicsEngine {
         final hMax = h0 + (proj.vy > 0 ? (proj.vy * proj.vy) / (2 * g) : 0.0);
         return '理论射程 R = ${range.toStringAsFixed(2)} m · 最大高度 H = ${hMax.toStringAsFixed(2)} m · 飞行 ${tFlight.toStringAsFixed(2)} s';
       case 'spring':
-        final joint = _firstOrNull(_scene.joints.where((j) => j.type == 'spring'));
+        if (_isBackendMotionSpring) {
+          final init = _computeBackendSpringInitialState(_scene.motion!, _scene.exam);
+          final period = 2.0 * math.pi * math.sqrt(init.mass / init.stiffness);
+          final vMax = init.amplitude * math.sqrt(init.stiffness / init.mass);
+          final fMax = init.stiffness * init.amplitude;
+          return '理论周期 T = ${period.toStringAsFixed(2)} s · 最大速率 ${vMax.toStringAsFixed(2)} m/s · 最大弹力 ${fMax.toStringAsFixed(1)} N';
+        }
+        final joint = _firstOrNull(_activeJoints.where((j) => j.type == 'spring'));
         final osc = _firstOrNull(_scene.bodies.where((b) => b.id == 'oscillator'));
         if (joint == null || osc == null || joint.ratio <= 0 || osc.mass <= 0) {
           return null;

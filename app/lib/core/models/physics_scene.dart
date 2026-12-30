@@ -313,6 +313,8 @@ class PhysicsSceneDSL {
   final String? circuitNetlist;
   final List<String> keyFormulas;
   final List<String> validationNotes;
+  final Map<String, dynamic>? motion;
+  final Map<String, dynamic>? exam;
 
   const PhysicsSceneDSL({
     required this.sceneId,
@@ -327,6 +329,8 @@ class PhysicsSceneDSL {
     this.circuitNetlist,
     this.keyFormulas = const [],
     this.validationNotes = const [],
+    this.motion,
+    this.exam,
   });
 
   PhysicsSceneDSL copyWith({
@@ -342,6 +346,8 @@ class PhysicsSceneDSL {
     String? circuitNetlist,
     List<String>? keyFormulas,
     List<String>? validationNotes,
+    Map<String, dynamic>? motion,
+    Map<String, dynamic>? exam,
   }) {
     return PhysicsSceneDSL(
       sceneId: sceneId ?? this.sceneId,
@@ -356,6 +362,8 @@ class PhysicsSceneDSL {
       circuitNetlist: circuitNetlist ?? this.circuitNetlist,
       keyFormulas: keyFormulas ?? this.keyFormulas,
       validationNotes: validationNotes ?? this.validationNotes,
+      motion: motion ?? this.motion,
+      exam: exam ?? this.exam,
     );
   }
 
@@ -388,6 +396,12 @@ class PhysicsSceneDSL {
       validationNotes: (json['validation_notes'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(),
+      motion: json['motion'] is Map
+          ? Map<String, dynamic>.from(json['motion'] as Map)
+          : null,
+      exam: json['exam'] is Map
+          ? Map<String, dynamic>.from(json['exam'] as Map)
+          : null,
     );
   }
 
@@ -404,6 +418,8 @@ class PhysicsSceneDSL {
         'circuit_netlist': circuitNetlist,
         'key_formulas': keyFormulas,
         'validation_notes': validationNotes,
+        if (motion != null) 'motion': motion,
+        if (exam != null) 'exam': exam,
       };
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());

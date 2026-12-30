@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:physsnap/core/models/physics_scene.dart';
 import 'package:physsnap/main.dart';
 import 'package:physsnap/modules/simulation/simulation_port.dart';
 
@@ -484,6 +485,160 @@ void main() {
 
     expect(find.byType(MechanicsOverlay), findsOneWidget);
     expect(find.byType(CircuitOverlay), findsOneWidget);
+  });
+
+  test('Backend motion.py projectile and spring scenes simulate accurately and round-trip motion/exam', () {
+    // 1. Backend projectile (20m high cliff, 10m/s right, empty joints)
+    final projJson = <String, dynamic>{
+      'scene_id': 'demo_projectile',
+      'title': '平抛运动',
+      'category': 'projectile',
+      'engine': 'mechanics_2d',
+      'problem_summary': '从 20m 高处以 10m/s 水平抛出',
+      'world': {'gravity': 9.8, 'time_scale': 1.0},
+      'motion': {'height_m': 20.0, 'speed_ms': 10.0, 'direction': 'right'},
+      'exam': {'cup_x_m': 20.0},
+      'bodies': [
+        {
+          'id': 'ball',
+          'label': '质点',
+          'shape': 'circle',
+          'body_type': 'dynamic',
+          'x': 0.0,
+          'y': 20.0,
+          'vx': 10.0,
+          'vy': 0.0,
+          'mass': 1.0,
+        },
+      ],
+      'joints': <dynamic>[],
+      'controls': [
+        {
+          'id': 'ctrl_height_m',
+          'label': '离地高度',
+          'target_id': 'motion',
+          'property': 'height_m',
+          'min_value': 0.1,
+          'max_value': 100.0,
+          'step': 0.1,
+          'current_value': 20.0,
+          'unit': 'm',
+        },
+        {
+          'id': 'ctrl_speed_ms',
+          'label': '水平初速大小',
+          'target_id': 'motion',
+          'property': 'speed_ms',
+          'min_value': 0.1,
+          'max_value': 50.0,
+          'step': 0.1,
+          'current_value': 10.0,
+          'unit': 'm/s',
+        },
+      ],
+    };
+
+    final projScene = PhysicsSceneDSL.fromJson(projJson);
+    expect(projScene.toJson()['motion'], isNotNull);
+    expect(projScene.toJson()['exam'], equals({'cup_x_m': 20.0}));
+
+    final projEngine = MechanicsEngine(projScene);
+    final initialBall = projEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'ball');
+    // Fits comfortably inside 10.6 × 7.8 stage even for 20m cliff!
+    expect(initialBall.position.y, inInclusiveRange(-2.5, 3.0));
+    expect(initialBall.velocity.x, closeTo(10.0, 0.05));
+    expect(projEngine.computeTheoreticalParabola().length, greaterThan(20));
+
+    for (var i = 0; i < 30; i++) {
+      projEngine.step(1.0 / 60.0);
+    }
+    final midBall = projEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'ball');
+    expect(midBall.velocity.x, closeTo(10.0, 0.15));
+    expect(midBall.velocity.y, closeTo(-9.8 * projEngine.elapsedTime, 0.25));
+
+    // Slider change updates motion['speed_ms'] and keeps serialized joints empty
+    final speedCtrl =
+        projScene.controls.firstWhere((c) => c.property == 'speed_ms');
+    projEngine.applyControl(speedCtrl, 15.0, oldValueOverride: 10.0);
+    expect(projEngine.scene.motion!['speed_ms'], equals(15.0));
+    expect(projEngine.scene.joints, isEmpty);
+
+    // 2. Backend horizontal SHM spring (m=1kg, k=40N/m, A=0.1m, empty joints)
+    final springJson = <String, dynamic>{
+      'scene_id': 'demo_spring',
+      'title': '弹簧振子',
+      'category': 'spring',
+      'engine': 'mechanics_2d',
+      'problem_summary': '光滑水平面，从振幅处静止释放',
+      'world': {'gravity': 9.8, 'time_scale': 1.0},
+      'motion': {
+        'mass_kg': 1.0,
+        'stiffness_n_m': 40.0,
+        'amplitude_m': 0.1,
+        'axis': 'horizontal',
+        'start': 'positive',
+      },
+      'exam': <String, dynamic>{},
+      'bodies': [
+        {
+          'id': 'block',
+          'label': '振子',
+          'shape': 'box',
+          'body_type': 'dynamic',
+          'x': 0.1,
+          'y': 0.0,
+          'mass': 1.0,
+        },
+      ],
+      'joints': <dynamic>[],
+      'controls': [
+        {
+          'id': 'ctrl_stiffness_n_m',
+          'label': '劲度系数',
+          'target_id': 'motion',
+          'property': 'stiffness_n_m',
+          'min_value': 1.0,
+          'max_value': 500.0,
+          'step': 1.0,
+          'current_value': 40.0,
+          'unit': 'N/m',
+        },
+      ],
+    };
+
+    final springScene = PhysicsSceneDSL.fromJson(springJson);
+    final springEngine = MechanicsEngine(springScene);
+    expect(springEngine.springEquilibriumX, equals(0.0));
+    // Runtime synthesized spring renders coil, while serialized scene.joints stays empty for backend
+    expect(springEngine.getJointSnapshots().any((j) => j.spec.type == 'spring'), isTrue);
+    expect(springEngine.scene.joints, isEmpty);
+
+    final startBlock = springEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'block');
+    final fElastic = startBlock.decomposition!.reactionForces
+        .firstWhere((f) => f.symbol == 'F_弹');
+    // Hooke's law at x = +0.1m, k = 40N/m -> restoring force = -4.0N
+    expect(fElastic.force.x, closeTo(-4.0, 0.15));
+
+    // Stepping pulls block left toward equilibrium
+    for (var i = 0; i < 15; i++) {
+      springEngine.step(1.0 / 60.0);
+    }
+    final movedBlock = springEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'block');
+    expect(movedBlock.position.x, lessThan(startBlock.position.x - 0.1));
+
+    // Adjusting stiffness updates motion['stiffness_n_m'] cleanly
+    final kCtrl =
+        springScene.controls.firstWhere((c) => c.property == 'stiffness_n_m');
+    springEngine.applyControl(kCtrl, 100.0, oldValueOverride: 40.0);
+    expect(springEngine.scene.motion!['stiffness_n_m'], equals(100.0));
   });
 
   testWidgets('PhysSnapApp opens on HomeScreen and lab is reachable',

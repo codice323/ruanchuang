@@ -362,7 +362,7 @@ class _MechanicsPainter extends CustomPainter {
       }
     }
 
-    // 2. Static equilibrium reference line for vertical spring oscillator
+    // 2. Static equilibrium reference line for vertical or horizontal spring oscillator
     final eqY = engine.springEquilibriumY;
     if (eqY != null) {
       final left = transform.toScreen(Vector2(-2.2, eqY));
@@ -375,6 +375,22 @@ class _MechanicsPainter extends CustomPainter {
         canvas,
         '平衡位置',
         Offset(right.dx + 26, right.dy),
+        color: ManimColors.gold.withValues(alpha: 0.8),
+        fontSize: 9.0,
+      );
+    }
+    final eqX = engine.springEquilibriumX;
+    if (eqX != null) {
+      final top = transform.toScreen(Vector2(eqX, 1.8));
+      final bottom = transform.toScreen(Vector2(eqX, -1.6));
+      final eqPaint = Paint()
+        ..color = ManimColors.gold.withValues(alpha: 0.42)
+        ..strokeWidth = 1.1;
+      _drawDashedLine(canvas, top, bottom, eqPaint, dashLen: 5.0, gapLen: 4.0);
+      _drawText(
+        canvas,
+        '平衡位置',
+        Offset(top.dx, top.dy - 12),
         color: ManimColors.gold.withValues(alpha: 0.8),
         fontSize: 9.0,
       );
@@ -1124,7 +1140,13 @@ class _MechanicsOverlayPainter extends CustomPainter {
     if (size.isEmpty) return;
 
     // 1. Adaptive metric scale ruler at bottom-right
-    _drawScaleBar(canvas, size, zoomScale: zoomScale, bottomInset: bottomInset);
+    _drawScaleBar(
+      canvas,
+      size,
+      zoomScale: zoomScale,
+      displayScalePerMeter: engine.displayScalePerMeter,
+      bottomInset: bottomInset,
+    );
 
     // 2. Editorial line-swatch vector legend at bottom-left
     if (showVectors) {
@@ -1160,16 +1182,32 @@ class _MechanicsOverlayPainter extends CustomPainter {
     Canvas canvas,
     Size size, {
     required double zoomScale,
+    required double displayScalePerMeter,
     required double bottomInset,
   }) {
     final safeZoom = zoomScale.clamp(0.25, 20.0);
-    final pxPerMeter = MechanicsCanvas.pixelsPerMeter(size) * safeZoom;
+    final safeDisplay = displayScalePerMeter.clamp(0.01, 50.0);
+    final pxPerMeter =
+        MechanicsCanvas.pixelsPerMeter(size) * safeZoom * safeDisplay;
     if (pxPerMeter <= 1e-3) return;
 
-    // Keep bar physically accurate across 1x–5x zoom while staying cleanly readable
-    const candidates = <double>[2.0, 1.0, 0.5, 0.2, 0.1];
+    // Keep bar physically accurate across zoom and real-world motion scales
+    const candidates = <double>[
+      50.0,
+      20.0,
+      10.0,
+      5.0,
+      2.0,
+      1.0,
+      0.5,
+      0.2,
+      0.1,
+      0.05,
+      0.02,
+      0.01,
+    ];
     double chosenMeters = 1.0;
-    if ((safeZoom - 1.0).abs() > 0.05) {
+    if ((safeZoom - 1.0).abs() > 0.05 || (safeDisplay - 1.0).abs() > 0.05) {
       chosenMeters = candidates.last;
       for (final m in candidates) {
         final px = m * pxPerMeter;
@@ -1200,9 +1238,11 @@ class _MechanicsOverlayPainter extends CustomPainter {
       scalePaint,
     );
 
-    final label = chosenMeters == chosenMeters.roundToDouble()
+    final label = chosenMeters >= 1.0 && chosenMeters == chosenMeters.roundToDouble()
         ? '${chosenMeters.toStringAsFixed(0)} m'
-        : '${chosenMeters.toStringAsFixed(1)} m';
+        : (chosenMeters >= 0.1
+            ? '${chosenMeters.toStringAsFixed(1)} m'
+            : '${(chosenMeters * 100).toStringAsFixed(0)} cm');
     final tp = TextPainter(
       text: TextSpan(
         text: label,
