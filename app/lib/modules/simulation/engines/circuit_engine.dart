@@ -2,7 +2,16 @@ import 'dart:math' as math;
 
 import 'mechanics_engine.dart';
 
-enum CircuitComponentType { voltageSource, switchComp, resistor, wire }
+enum CircuitComponentType {
+  voltageSource,
+  switchComp,
+  resistor,
+  rheostat,
+  bulb,
+  ammeter,
+  voltmeter,
+  wire,
+}
 
 class CircuitElement {
   final String id;
@@ -11,7 +20,9 @@ class CircuitElement {
   final double y1;
   final double x2;
   final double y2;
-  double value; // Volts for voltageSource, Ohms for resistor
+  double value; // Volts for voltageSource, Ohms for resistor/rheostat/bulb
+  double maxValue; // Max Ohms for rheostat slider, or rated power (W) for bulb
+  double internalResistanceOhm; // Optional internal resistance r for voltageSource
   bool isClosed; // For switchComp
 
   // Computed by DC solver
@@ -27,6 +38,8 @@ class CircuitElement {
     required this.x2,
     required this.y2,
     this.value = 0.0,
+    this.maxValue = 0.0,
+    this.internalResistanceOhm = 0.0,
     this.isClosed = true,
   });
 }
@@ -68,6 +81,10 @@ class CircuitEngine {
     int vCount = 0;
     int sCount = 0;
     int rCount = 0;
+    int hCount = 0;
+    int bCount = 0;
+    int aCount = 0;
+    int mCount = 0;
     int wCount = 0;
 
     for (final rawLine in raw.split('\n')) {
@@ -87,10 +104,16 @@ class CircuitEngine {
       switch (code) {
         case 'v':
           vCount++;
-          // CircuitJS1 format: v x1 y1 x2 y2 flags waveform freq maxVoltage ...
+          // CircuitJS1 format: v x1 y1 x2 y2 flags waveform freq maxVoltage ... [r=2.0]
           final voltage = parts.length > 8
               ? (double.tryParse(parts[8]) ?? 12.0)
               : 12.0;
+          double internalR = 0.0;
+          for (final tok in parts.skip(9)) {
+            if (tok.startsWith('r=')) {
+              internalR = math.max(0.0, double.tryParse(tok.substring(2)) ?? 0.0);
+            }
+          }
           elements.add(
             CircuitElement(
               id: 'V$vCount',
@@ -100,6 +123,7 @@ class CircuitEngine {
               x2: x2,
               y2: y2,
               value: voltage,
+              internalResistanceOhm: internalR,
             ),
           );
           break;
@@ -140,6 +164,80 @@ class CircuitEngine {
           );
           break;
 
+        case 'h':
+          hCount++;
+          // Rheostat format: h x1 y1 x2 y2 flags currentOhms [maxOhms]
+          final currentOhms = parts.length > 6
+              ? (double.tryParse(parts[6]) ?? 50.0)
+              : 50.0;
+          final maxOhms = parts.length > 7
+              ? (double.tryParse(parts[7]) ?? math.max(100.0, currentOhms * 2))
+              : math.max(100.0, currentOhms * 2);
+          elements.add(
+            CircuitElement(
+              id: 'Rp$hCount',
+              type: CircuitComponentType.rheostat,
+              x1: x1,
+              y1: y1,
+              x2: x2,
+              y2: y2,
+              value: math.max(1.0, currentOhms),
+              maxValue: math.max(currentOhms, maxOhms),
+            ),
+          );
+          break;
+
+        case 'b':
+          bCount++;
+          // Bulb format: b x1 y1 x2 y2 flags resistanceOhms [ratedPowerW]
+          final resistance = parts.length > 6
+              ? (double.tryParse(parts[6]) ?? 20.0)
+              : 20.0;
+          final ratedW = parts.length > 7
+              ? (double.tryParse(parts[7]) ?? 2.0)
+              : 2.0;
+          elements.add(
+            CircuitElement(
+              id: 'L$bCount',
+              type: CircuitComponentType.bulb,
+              x1: x1,
+              y1: y1,
+              x2: x2,
+              y2: y2,
+              value: math.max(1.0, resistance),
+              maxValue: math.max(0.1, ratedW),
+            ),
+          );
+          break;
+
+        case 'a':
+          aCount++;
+          elements.add(
+            CircuitElement(
+              id: 'A$aCount',
+              type: CircuitComponentType.ammeter,
+              x1: x1,
+              y1: y1,
+              x2: x2,
+              y2: y2,
+            ),
+          );
+          break;
+
+        case 'm':
+          mCount++;
+          elements.add(
+            CircuitElement(
+              id: 'VM$mCount',
+              type: CircuitComponentType.voltmeter,
+              x1: x1,
+              y1: y1,
+              x2: x2,
+              y2: y2,
+            ),
+          );
+          break;
+
         case 'w':
           wCount++;
           elements.add(
@@ -163,8 +261,27 @@ class CircuitEngine {
       .where((e) => e.type == CircuitComponentType.voltageSource)
       .toList();
 
-  List<CircuitElement> get resistors =>
-      elements.where((e) => e.type == CircuitComponentType.resistor).toList();
+  List<CircuitElement> get resistors => elements
+      .where(
+        (e) =>
+            e.type == CircuitComponentType.resistor ||
+            e.type == CircuitComponentType.rheostat ||
+            e.type == CircuitComponentType.bulb,
+      )
+      .toList();
+
+  List<CircuitElement> get rheostats => elements
+      .where((e) => e.type == CircuitComponentType.rheostat)
+      .toList();
+
+  List<CircuitElement> get bulbs =>
+      elements.where((e) => e.type == CircuitComponentType.bulb).toList();
+
+  List<CircuitElement> get ammeters =>
+      elements.where((e) => e.type == CircuitComponentType.ammeter).toList();
+
+  List<CircuitElement> get voltmeters =>
+      elements.where((e) => e.type == CircuitComponentType.voltmeter).toList();
 
   List<CircuitElement> get switches =>
       elements.where((e) => e.type == CircuitComponentType.switchComp).toList();
@@ -289,10 +406,18 @@ class CircuitEngine {
       final n2 = getNode(e.x2, e.y2);
       switch (e.type) {
         case CircuitComponentType.resistor:
+        case CircuitComponentType.rheostat:
+        case CircuitComponentType.bulb:
           stampConductance(n1, n2, 1.0 / math.max(1e-3, e.value));
           break;
         case CircuitComponentType.wire:
           stampConductance(n1, n2, 1.0 / 1e-4);
+          break;
+        case CircuitComponentType.ammeter:
+          stampConductance(n1, n2, 1.0 / 1e-3);
+          break;
+        case CircuitComponentType.voltmeter:
+          stampConductance(n1, n2, 1.0 / 1e7);
           break;
         case CircuitComponentType.switchComp:
           stampConductance(n1, n2, e.isClosed ? (1.0 / 1e-4) : 1e-11);
@@ -302,7 +427,7 @@ class CircuitEngine {
       }
     }
 
-    // Stamp voltage sources: V(pos = p2) - V(neg = p1) = value
+    // Stamp voltage sources: V(pos = p2) - V(neg = p1) - r * x[row] = E
     for (var k = 0; k < m; k++) {
       final src = sources[k];
       final nNeg = getNode(src.x1, src.y1);
@@ -318,6 +443,9 @@ class CircuitEngine {
       if (rNeg != null) {
         a[rNeg][row] -= 1.0;
         a[row][rNeg] -= 1.0;
+      }
+      if (src.internalResistanceOhm > 0) {
+        a[row][row] -= src.internalResistanceOhm;
       }
       b[row] = src.value;
     }
@@ -335,7 +463,9 @@ class CircuitEngine {
       // MNA current enters positive terminal -> conventional outgoing current from neg->pos is -x[n+k]
       final current = -x[n + k];
       src.currentA = current.abs() < 1e-7 ? 0.0 : current;
-      src.voltageDropV = src.value;
+      final terminalV =
+          voltageOf(getNode(src.x2, src.y2)) - voltageOf(getNode(src.x1, src.y1));
+      src.voltageDropV = terminalV.abs() < 1e-6 ? 0.0 : terminalV;
       src.powerW = (src.value * src.currentA).abs();
     }
 
@@ -347,23 +477,38 @@ class CircuitEngine {
       e.voltageDropV = dv.abs() < 1e-6 ? 0.0 : dv;
 
       double resistance;
-      if (e.type == CircuitComponentType.resistor) {
-        resistance = math.max(1e-3, e.value);
-      } else if (e.type == CircuitComponentType.wire) {
-        resistance = 1e-4;
-      } else {
-        resistance = e.isClosed ? 1e-4 : 1e11;
+      switch (e.type) {
+        case CircuitComponentType.resistor:
+        case CircuitComponentType.rheostat:
+        case CircuitComponentType.bulb:
+          resistance = math.max(1e-3, e.value);
+          break;
+        case CircuitComponentType.wire:
+          resistance = 1e-4;
+          break;
+        case CircuitComponentType.ammeter:
+          resistance = 1e-3;
+          break;
+        case CircuitComponentType.voltmeter:
+          resistance = 1e7;
+          break;
+        case CircuitComponentType.switchComp:
+          resistance = e.isClosed ? 1e-4 : 1e11;
+          break;
+        case CircuitComponentType.voltageSource:
+          resistance = 1e-4;
+          break;
       }
       final i = dv / resistance;
       e.currentA = i.abs() < 1e-6 ? 0.0 : i;
       e.powerW = (e.voltageDropV * e.currentA).abs();
     }
 
-    totalVoltageV = sources.first.value;
+    totalVoltageV = sources.first.voltageDropV;
     totalCurrentA = sources.first.currentA.abs();
-    totalPowerW = totalVoltageV * totalCurrentA;
+    totalPowerW = sources.first.value * totalCurrentA;
     equivalentResistanceOhm =
-        totalCurrentA > 1e-6 ? (totalVoltageV / totalCurrentA) : double.infinity;
+        totalCurrentA > 1e-6 ? (sources.first.value / totalCurrentA) : double.infinity;
   }
 
   List<double>? _solveLinearSystem(List<List<double>> a, List<double> b) {

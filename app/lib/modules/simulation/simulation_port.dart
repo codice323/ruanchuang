@@ -9,3 +9,5 @@ export 'canvases/mechanics_canvas.dart';
 export 'engines/circuit_engine.dart';
 export 'engines/mechanics_engine.dart';
 export 'presets/preset_scenes.dart';
+export 'primitives/atomic_primitive_catalog.dart';
+export 'primitives/atomic_scene_compiler.dart';

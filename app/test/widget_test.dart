@@ -641,6 +641,379 @@ void main() {
     expect(springEngine.scene.motion!['stiffness_n_m'], equals(100.0));
   });
 
+  test('Atomic primitive catalog exposes 20 core + 13 extended = 33 RAG cards', () {
+    expect(kAtomicPrimitiveCatalog.length, 33);
+    expect(kCoreAtomicPrimitives.length, 20);
+    expect(kExtendedAtomicPrimitives.length, 13);
+    final cards = exportCatalogForRag();
+    expect(cards.length, 33);
+    expect(cards.every((c) => (c['tags'] as List).isNotEmpty), isTrue);
+  });
+
+  test('AtomicSceneCompiler compiles all 12 composite exemplars and MechanicsEngine simulates them accurately', () {
+    final demos = buildAtomicDemoScenes();
+    expect(demos.length, 12);
+    expect(exportAssemblyExemplarsForRag().length, 12);
+
+    // Every single compiled exemplar steps smoothly with valid theoreticalHint
+    for (final scene in demos) {
+      final eng = MechanicsEngine(scene);
+      for (var i = 0; i < 30; i++) {
+        eng.step(1.0 / 60.0);
+      }
+      expect(eng.getBodySnapshots(), isNotEmpty);
+      expect(eng.theoreticalHint, isNotNull);
+    }
+
+    // 1. Ramp + Pulley: 3kg hanging B pulls 2kg A up 30° ramp
+    final rampPulley = demos.firstWhere((s) => s.sceneId == 'asm_ramp_pulley_01');
+    final rpEngine = MechanicsEngine(rampPulley);
+    for (var i = 0; i < 45; i++) {
+      rpEngine.step(1.0 / 60.0);
+    }
+    final rpSnaps = rpEngine.getBodySnapshots();
+    final blockA = rpSnaps.firstWhere((b) => b.spec.id == 'block_a');
+    final blockB = rpSnaps.firstWhere((b) => b.spec.id == 'block_b');
+    expect(blockB.velocity.y, lessThan(-0.5));
+    expect(blockA.velocity.x, lessThan(-0.3));
+    expect(blockA.decomposition?.axisALabel, equals('G∥'));
+
+    // 2. Ramp + Spring: combined orthogonal gravity decomposition AND elastic F_弹
+    final rampSpring = demos.firstWhere((s) => s.sceneId == 'asm_ramp_spring_01');
+    final rsEngine = MechanicsEngine(rampSpring);
+    rsEngine.step(1.0 / 60.0);
+    final blockS = rsEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'block_s');
+    expect(blockS.decomposition?.axisALabel, equals('G∥'));
+    expect(
+      blockS.decomposition!.reactionForces.any((f) => f.symbol == 'F_弹'),
+      isTrue,
+    );
+
+    // 3. Conveyor belt: accelerates stationary cargo rightward up to belt speed 4.0 m/s
+    final conveyor = demos.firstWhere((s) => s.sceneId == 'asm_conveyor_01');
+    final cvEngine = MechanicsEngine(conveyor);
+    for (var i = 0; i < 95; i++) {
+      cvEngine.step(1.0 / 60.0);
+    }
+    final cargo = cvEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'cargo');
+    expect(cargo.velocity.x, closeTo(4.0, 0.25));
+
+    // 4. Conveyor reverse entry: decelerates from -3m/s and reverses to positive vx
+    final cvRev = demos.firstWhere((s) => s.sceneId == 'asm_conveyor_reverse_01');
+    final cvRevEngine = MechanicsEngine(cvRev);
+    for (var i = 0; i < 85; i++) {
+      cvRevEngine.step(1.0 / 60.0);
+    }
+    final revCargo = cvRevEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'cargo_rev');
+    expect(revCargo.velocity.x, greaterThan(1.0));
+
+    // 5. Magnetic field: +q moving right into B(-z) deflects upward with constant speed (zero work)
+    final magScene = demos.firstWhere((s) => s.sceneId == 'asm_magnetic_field_01');
+    final magEngine = MechanicsEngine(magScene);
+    for (var i = 0; i < 35; i++) {
+      magEngine.step(1.0 / 60.0);
+    }
+    final pSnap = magEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'particle_p');
+    expect(pSnap.velocity.y, greaterThan(0.5));
+    expect(pSnap.velocity.length, closeTo(3.2, 0.25));
+    expect(
+      pSnap.decomposition!.reactionForces.any((f) => f.symbol == 'F_洛'),
+      isTrue,
+    );
+
+    // 6. Electric field: +q moving right in downward Ey deflects downward
+    final eScene = demos.firstWhere((s) => s.sceneId == 'asm_electric_field_01');
+    final eEngine = MechanicsEngine(eScene);
+    for (var i = 0; i < 35; i++) {
+      eEngine.step(1.0 / 60.0);
+    }
+    final eSnap = eEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'particle_e');
+    expect(eSnap.velocity.y, lessThan(-1.0));
+    expect(
+      eSnap.decomposition!.reactionForces.any((f) => f.symbol == 'F_电'),
+      isTrue,
+    );
+
+    // 7. Velocity selector (crossed E + B): qE == qvB keeps particle moving straight!
+    final selScene = demos.firstWhere((s) => s.sceneId == 'asm_crossed_fields_01');
+    final selEngine = MechanicsEngine(selScene);
+    for (var i = 0; i < 50; i++) {
+      selEngine.step(1.0 / 60.0);
+    }
+    final selSnap = selEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'particle_sel');
+    expect(selSnap.velocity.y.abs(), lessThan(0.15));
+    expect(selSnap.velocity.x, closeTo(3.0, 0.15));
+
+    // 8. 1/4 Circular Arc smooth track: ball slides down & right gaining speed
+    final arcScene = demos.firstWhere((s) => s.sceneId == 'asm_arc_track_01');
+    final arcEngine = MechanicsEngine(arcScene);
+    for (var i = 0; i < 45; i++) {
+      arcEngine.step(1.0 / 60.0);
+    }
+    final arcBall = arcEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'arc_ball');
+    expect(arcBall.velocity.x, greaterThan(1.5));
+
+    // 9. Horizontal two-block rope train: a = F / (mA + mB) = 15 / 5 = 3.0 m/s²
+    final trainScene =
+        demos.firstWhere((s) => s.sceneId == 'asm_double_blocks_rope_01');
+    final trainEngine = MechanicsEngine(trainScene);
+    for (var i = 0; i < 30; i++) {
+      trainEngine.step(1.0 / 60.0);
+    }
+    final trainA = trainEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'train_a');
+    final trainB = trainEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'train_b');
+    expect(trainA.velocity.x, closeTo(1.5, 0.3));
+    expect(trainB.velocity.x, closeTo(1.5, 0.3));
+
+    // 10. Constant external force parsed directly from coordinate-free AssemblyGraph JSON
+    final forceGraph = AssemblyGraph.fromJson({
+      'scene_id': 'asm_const_force_json',
+      'title': '水平恒力拉物块',
+      'problem_summary': '光滑水平面 2kg 物块受 12N 水平向右恒力',
+      'primitives': [
+        {
+          'id': 'g1',
+          'type': 'ground',
+          'label': '光滑水平面',
+          'params': {'friction': 0.0},
+        },
+        {
+          'id': 'm1',
+          'type': 'block',
+          'label': '物块 (2kg)',
+          'params': {'mass': 2.0, 'friction': 0.0},
+          'place': {'relation': 'on_ground', 'target': 'g1', 'x': -2.0},
+        },
+      ],
+      'connectors': [
+        {
+          'id': 'f1',
+          'type': 'const_force',
+          'from': 'm1',
+          'params': {'magnitude': 12.0, 'angle_deg': 0.0},
+        },
+      ],
+    });
+    final fEngine = MechanicsEngine(AtomicSceneCompiler.compile(forceGraph));
+    for (var i = 0; i < 30; i++) {
+      fEngine.step(1.0 / 60.0);
+    }
+    final pulled = fEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'm1');
+    // a = F / m = 12 / 2 = 6 m/s², after 0.5s -> vx ≈ 3.0 m/s
+    expect(pulled.velocity.x, closeTo(3.0, 0.25));
+    expect(
+      pulled.decomposition!.reactionForces.any((f) => f.symbol == 'F_外'),
+      isTrue,
+    );
+  });
+
+  test('Extended atomic primitives: tilted conveyor, buoyancy + spring scale, optics, lever, and circuit rheostat/bulb/meters/internal-r', () {
+    // 1. Circuit: E=12V with r=2Ω, rheostat Rp1=10Ω, bulb L1=12Ω, standalone Ammeter A1 & Voltmeter VM1 across bulb
+    // Total R = r(2) + Rp1(10) + L1(12) = 24Ω -> I = 0.5A, terminal U = 12 - 0.5*2 = 11V, U_bulb = 6V, P_bulb = 3W
+    const extNetlist =
+        'v 100 300 100 100 0 0 40 12 0 0 0.5 r=2.0\n'
+        'a 100 100 220 100 0\n'
+        'h 220 100 360 100 0 10 50\n'
+        'b 360 100 360 300 0 12 4.0\n'
+        'm 440 100 440 300 0\n'
+        'w 360 100 440 100 0\n'
+        'w 360 300 440 300 0\n'
+        'w 360 300 100 300 0\n';
+    final cEngine = CircuitEngine(extNetlist);
+    expect(cEngine.totalCurrentA, closeTo(0.5, 0.01));
+    expect(cEngine.totalVoltageV, closeTo(11.0, 0.05));
+    expect(cEngine.ammeters.single.currentA.abs(), closeTo(0.5, 0.01));
+    expect(cEngine.voltmeters.single.voltageDropV.abs(), closeTo(6.0, 0.05));
+    expect(cEngine.bulbs.single.powerW, closeTo(3.0, 0.05));
+    // Sliding rheostat to 22Ω -> total R = 36Ω -> I = 1/3 A
+    cEngine.updateResistance('Rp1', 22.0);
+    expect(cEngine.totalCurrentA, closeTo(12.0 / 36.0, 0.01));
+
+    // 2. Tilted conveyor belt lifts block uphill when μ > tan(θ)
+    final tiltedBeltScene = AtomicSceneCompiler.compile(
+      const AssemblyGraph(
+        sceneId: 'asm_tilted_belt',
+        title: '倾斜传送带',
+        problemSummary: '20° 倾斜传送带向上运输物块',
+        primitives: [
+          AssemblyPrimitive(
+            id: 'conveyor_tilt',
+            type: 'conveyor_belt',
+            label: '倾斜传送带',
+            params: {'length': 6.5, 'speed_ms': 4.0, 'friction': 0.7, 'angle_deg': 20.0},
+          ),
+          AssemblyPrimitive(
+            id: 'box_tilt',
+            type: 'block',
+            label: '货箱',
+            params: {'mass': 2.0, 'width': 0.65, 'height': 0.5, 'friction': 0.7},
+            place: AssemblyPlacement(relation: 'on_conveyor', target: 'conveyor_tilt', ratio: 0.2),
+          ),
+        ],
+      ),
+    );
+    final tbEngine = MechanicsEngine(tiltedBeltScene);
+    for (var i = 0; i < 45; i++) {
+      tbEngine.step(1.0 / 60.0);
+    }
+    final tiltBox = tbEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'box_tilt');
+    expect(tiltBox.velocity.x, greaterThan(0.5));
+    expect(tiltBox.velocity.y, greaterThan(0.15));
+
+    // 3. Liquid tank Archimedes buoyancy + spring_scale dynamometer
+    final buoyScene = AtomicSceneCompiler.compile(
+      const AssemblyGraph(
+        sceneId: 'asm_buoyancy',
+        title: '阿基米德浮力与测力计',
+        problemSummary: '浮力水槽中的轻木块浮起，重物挂在弹簧测力计上',
+        primitives: [
+          AssemblyPrimitive(
+            id: 'ceil_b',
+            type: 'ceiling',
+            label: '支架',
+            params: {'y': 2.6, 'length': 4.0},
+          ),
+          AssemblyPrimitive(
+            id: 'liquid_water',
+            type: 'liquid_tank',
+            label: '水槽 (ρ=4.0)',
+            params: {'density': 4.0, 'width': 5.4, 'height': 2.8, 'y': -1.2},
+          ),
+          AssemblyPrimitive(
+            id: 'wood',
+            type: 'block',
+            label: '轻木块',
+            params: {'mass': 0.8, 'width': 0.7, 'height': 0.7},
+            place: AssemblyPlacement(relation: 'in_liquid', target: 'liquid_water', dx: -1.1, y: -0.6),
+          ),
+          AssemblyPrimitive(
+            id: 'iron',
+            type: 'block',
+            label: '挂重物',
+            params: {'mass': 2.5, 'width': 0.6, 'height': 0.6},
+            place: AssemblyPlacement(relation: 'in_liquid', target: 'liquid_water', dx: 1.0, y: -0.3),
+          ),
+        ],
+        connectors: [
+          AssemblyConnector(
+            id: 'scale_1',
+            type: 'spring_scale',
+            from: 'ceil_b',
+            to: 'iron',
+            params: {'stiffness': 40.0, 'rest_length': 2.2},
+          ),
+        ],
+      ),
+    );
+    final buoyEngine = MechanicsEngine(buoyScene);
+    for (var i = 0; i < 10; i++) {
+      buoyEngine.step(1.0 / 60.0);
+    }
+    final woodSnap = buoyEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'wood');
+    final ironSnap = buoyEngine
+        .getBodySnapshots()
+        .firstWhere((b) => b.spec.id == 'iron');
+    // Light wood (density ~1.63 < 4.0) accelerates upward in water with F_浮!
+    expect(woodSnap.velocity.y, greaterThan(0.2));
+    expect(
+      woodSnap.decomposition!.reactionForces.any((f) => f.symbol == 'F_浮'),
+      isTrue,
+    );
+    expect(
+      ironSnap.decomposition!.reactionForces.any((f) => f.symbol == 'F_拉'),
+      isTrue,
+    );
+
+    // 4. Geometric optics: convex lens (u = 3.0m, f = 1.5m -> v = 3.00m 倒立实像)
+    final opticsScene = AtomicSceneCompiler.compile(
+      const AssemblyGraph(
+        sceneId: 'asm_optics_lens',
+        title: '凸透镜成像',
+        problemSummary: '焦距 f=1.5m，物距 u=3.0m 成等大倒立实像',
+        world: WorldConfig(gravity: 0.0),
+        primitives: [
+          AssemblyPrimitive(
+            id: 'lens_1',
+            type: 'convex_lens',
+            label: '凸透镜 (f=1.5m)',
+            params: {'focal_length': 1.5, 'x': 0.0, 'y': 0.0},
+          ),
+          AssemblyPrimitive(
+            id: 'light_1',
+            type: 'light_source',
+            label: '蜡烛',
+            params: {'height': 1.1},
+            place: AssemblyPlacement(relation: 'free', x: -3.0, y: 0.0),
+          ),
+        ],
+      ),
+    );
+    final optEngine = MechanicsEngine(opticsScene);
+    expect(optEngine.theoreticalHint, contains('v=3.00m'));
+    expect(optEngine.theoreticalHint, contains('倒立实像'));
+
+    // 5. Lever assembled via fulcrum + beam + on_beam
+    final leverScene = AtomicSceneCompiler.compile(
+      const AssemblyGraph(
+        sceneId: 'asm_lever_atomic',
+        title: '原子拼装杠杆',
+        problemSummary: '支点+横梁+左右砝码',
+        primitives: [
+          AssemblyPrimitive(id: 'fulcrum_1', type: 'fulcrum', label: '支点'),
+          AssemblyPrimitive(
+            id: 'beam_1',
+            type: 'beam',
+            label: '横梁',
+            place: AssemblyPlacement(relation: 'mount_on', target: 'fulcrum_1'),
+          ),
+          AssemblyPrimitive(
+            id: 'w_l',
+            type: 'block',
+            label: '左砝码',
+            params: {'mass': 2.0, 'width': 0.5, 'height': 0.5},
+            place: AssemblyPlacement(relation: 'on_beam', target: 'beam_1', dx: -2.0),
+          ),
+          AssemblyPrimitive(
+            id: 'w_r',
+            type: 'block',
+            label: '右砝码',
+            params: {'mass': 2.0, 'width': 0.5, 'height': 0.5},
+            place: AssemblyPlacement(relation: 'on_beam', target: 'beam_1', dx: 2.0),
+          ),
+        ],
+      ),
+    );
+    final levEngine = MechanicsEngine(leverScene);
+    for (var i = 0; i < 20; i++) {
+      levEngine.step(1.0 / 60.0);
+    }
+    expect(levEngine.getJointSnapshots().length, 3);
+  });
+
   testWidgets('PhysSnapApp opens on HomeScreen and lab is reachable',
       (tester) async {
     await tester.pumpWidget(const PhysSnapApp());

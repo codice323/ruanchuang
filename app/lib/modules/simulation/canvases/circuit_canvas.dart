@@ -91,9 +91,13 @@ class CircuitCanvas extends StatelessWidget {
     }
     if (switchesOnly) return null;
 
-    // 2. Resistors & voltage sources (wider body hitbox)
+    // 2. Resistors, rheostats, bulbs, meters & voltage sources (wider body hitbox)
     for (final e in engine.elements) {
       if (e.type != CircuitComponentType.resistor &&
+          e.type != CircuitComponentType.rheostat &&
+          e.type != CircuitComponentType.bulb &&
+          e.type != CircuitComponentType.ammeter &&
+          e.type != CircuitComponentType.voltmeter &&
           e.type != CircuitComponentType.voltageSource) {
         continue;
       }
@@ -256,6 +260,18 @@ class _CircuitPainter extends CustomPainter {
         case CircuitComponentType.resistor:
           _drawResistor(canvas, p1, p2, e);
           break;
+        case CircuitComponentType.rheostat:
+          _drawRheostat(canvas, p1, p2, e);
+          break;
+        case CircuitComponentType.bulb:
+          _drawBulb(canvas, p1, p2, e);
+          break;
+        case CircuitComponentType.ammeter:
+          _drawInlineMeter(canvas, p1, p2, e, isAmmeter: true);
+          break;
+        case CircuitComponentType.voltmeter:
+          _drawInlineMeter(canvas, p1, p2, e, isAmmeter: false);
+          break;
       }
 
       if (e.currentA.abs() > 1e-4) {
@@ -333,9 +349,12 @@ class _CircuitPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
+    final rSuffix = e.internalResistanceOhm > 1e-3
+        ? ' (r=${e.internalResistanceOhm.toStringAsFixed(1)}Ω)'
+        : '';
     _drawBadge(
       canvas,
-      '${e.id} ${e.value.toStringAsFixed(1)}V',
+      '${e.id} ${e.value.toStringAsFixed(1)}V$rSuffix',
       mid - perp * 44,
       ManimColors.gold,
     );
@@ -432,55 +451,205 @@ class _CircuitPainter extends CustomPainter {
     );
   }
 
+  /// Renders variable resistor (`rheostat`) with a live moving wiper arrow.
+  void _drawRheostat(Canvas canvas, Offset p1, Offset p2, CircuitElement e) {
+    final vec = p2 - p1;
+    final len = vec.distance;
+    if (len < 1) return;
+    final u = vec / len;
+    final perp = Offset(-u.dy, u.dx);
+    final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+
+    final bodyHalf = math.min(30.0, len * 0.34);
+    final startBody = mid - u * bodyHalf;
+    final endBody = mid + u * bodyHalf;
+
+    final wirePaint = Paint()
+      ..color = e.currentA.abs() > 1e-4 ? ManimColors.teal : ManimColors.line
+      ..strokeWidth = 2.4;
+    canvas.drawLine(p1, startBody, wirePaint);
+    canvas.drawLine(endBody, p2, wirePaint);
+
+    final bodyPath = Path()
+      ..moveTo(startBody.dx - perp.dx * 10, startBody.dy - perp.dy * 10)
+      ..lineTo(endBody.dx - perp.dx * 10, endBody.dy - perp.dy * 10)
+      ..lineTo(endBody.dx + perp.dx * 10, endBody.dy + perp.dy * 10)
+      ..lineTo(startBody.dx + perp.dx * 10, startBody.dy + perp.dy * 10)
+      ..close();
+    canvas.drawPath(bodyPath, Paint()..color = ManimColors.teal.withValues(alpha: 0.16));
+    canvas.drawPath(
+      bodyPath,
+      Paint()
+        ..color = ManimColors.teal
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.9,
+    );
+
+    // Moving sliding wiper arrow along resistor body proportional to value / maxValue
+    final frac = e.maxValue > 1e-3 ? (e.value / e.maxValue).clamp(0.08, 0.92) : 0.5;
+    final wiperTip = startBody + (endBody - startBody) * frac - perp * 11;
+    final wiperTail = wiperTip - perp * 16;
+    final wiperPaint = Paint()
+      ..color = ManimColors.gold
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(wiperTail, wiperTip, wiperPaint);
+    canvas.drawLine(wiperTip, wiperTip - perp * 5 - u * 4, wiperPaint);
+    canvas.drawLine(wiperTip, wiperTip - perp * 5 + u * 4, wiperPaint);
+
+    final vDrop = e.voltageDropV.abs().toStringAsFixed(1);
+    _drawBadge(
+      canvas,
+      '${e.id} ${e.value.toStringAsFixed(0)}Ω (${vDrop}V)',
+      mid - perp * 38,
+      ManimColors.gold,
+      fontSize: 9.5,
+    );
+  }
+
+  /// Renders incandescent lamp (`bulb`) with real-time radial glow driven by live power P.
+  void _drawBulb(Canvas canvas, Offset p1, Offset p2, CircuitElement e) {
+    final vec = p2 - p1;
+    final len = vec.distance;
+    if (len < 1) return;
+    final u = vec / len;
+    final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+    const r = 16.0;
+
+    final active = e.currentA.abs() > 1e-4;
+    final wirePaint = Paint()
+      ..color = active ? ManimColors.teal : ManimColors.line
+      ..strokeWidth = 2.4;
+    canvas.drawLine(p1, mid - u * r, wirePaint);
+    canvas.drawLine(mid + u * r, p2, wirePaint);
+
+    final rated = e.maxValue > 0.05 ? e.maxValue : 2.0;
+    final brightness = (e.powerW / rated).clamp(0.0, 1.3);
+    if (brightness > 0.03) {
+      final glowR = r * (1.5 + brightness * 1.1);
+      final glowPaint = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            ManimColors.gold.withValues(alpha: (0.65 * brightness).clamp(0.1, 0.8)),
+            ManimColors.gold.withValues(alpha: 0.0),
+          ],
+        ).createShader(Rect.fromCircle(center: mid, radius: glowR));
+      canvas.drawCircle(mid, glowR, glowPaint);
+    }
+
+    canvas.drawCircle(mid, r, Paint()..color = ManimColors.bg);
+    final lampColor = brightness > 0.05 ? ManimColors.gold : ManimColors.muted;
+    canvas.drawCircle(
+      mid,
+      r,
+      Paint()
+        ..color = lampColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+    // Classic × filament cross inside circle
+    final d = r * 0.62;
+    final crossPaint = Paint()
+      ..color = lampColor
+      ..strokeWidth = 1.6;
+    canvas.drawLine(mid + Offset(-d, -d), mid + Offset(d, d), crossPaint);
+    canvas.drawLine(mid + Offset(d, -d), mid + Offset(-d, d), crossPaint);
+
+    _drawBadge(
+      canvas,
+      '${e.id} ${e.powerW.toStringAsFixed(2)}W',
+      mid + const Offset(0, -28),
+      ManimColors.gold,
+      fontSize: 9.5,
+    );
+  }
+
+  /// Renders standalone circuit `ammeter` (A) or `voltmeter` (V) placed directly in netlist.
+  void _drawInlineMeter(
+    Canvas canvas,
+    Offset p1,
+    Offset p2,
+    CircuitElement e, {
+    required bool isAmmeter,
+  }) {
+    final vec = p2 - p1;
+    final len = vec.distance;
+    if (len < 1) return;
+    final u = vec / len;
+    final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+    const r = 14.0;
+
+    final leadColor = isAmmeter
+        ? (e.currentA.abs() > 1e-4 ? ManimColors.teal : ManimColors.line)
+        : ManimColors.gold.withValues(alpha: 0.7);
+    canvas.drawLine(p1, mid - u * r, Paint()..color = leadColor..strokeWidth = 2.0);
+    canvas.drawLine(mid + u * r, p2, Paint()..color = leadColor..strokeWidth = 2.0);
+
+    final reading = isAmmeter
+        ? '${(e.currentA.abs() * 1000).toStringAsFixed(1)}mA'
+        : '${e.voltageDropV.abs().toStringAsFixed(2)}V';
+    _drawMeterDial(
+      canvas,
+      center: mid,
+      symbol: isAmmeter ? 'A' : 'V',
+      reading: reading,
+      ringColor: isAmmeter ? ManimColors.teal : ManimColors.gold,
+      readingOffset: const Offset(0, 24),
+      radius: r,
+    );
+  }
+
   /// Renders circular laboratory Ammeter (A) on main return wire and Voltmeter (V)
-  /// across the DC source so students can read live main-branch current & terminal voltage.
+  /// across the DC source (skipped if explicit standalone meters exist in netlist).
   void _drawVirtualMeters(Canvas canvas) {
     final sources = engine.voltageSources;
     if (sources.isEmpty) return;
 
-    // 1. Ammeter (A) centered on the bottom return wire connected to source negative terminal
     final src = sources.first;
-    final negKey = '${src.x1.round()},${src.y1.round()}';
-    CircuitElement? mainReturnWire;
-    for (final e in engine.elements) {
-      if (e.type != CircuitComponentType.wire) continue;
-      final k1 = '${e.x1.round()},${e.y1.round()}';
-      final k2 = '${e.x2.round()},${e.y2.round()}';
-      if (k1 == negKey || k2 == negKey) {
-        mainReturnWire = e;
-        break;
+    if (engine.ammeters.isEmpty) {
+      final negKey = '${src.x1.round()},${src.y1.round()}';
+      CircuitElement? mainReturnWire;
+      for (final e in engine.elements) {
+        if (e.type != CircuitComponentType.wire) continue;
+        final k1 = '${e.x1.round()},${e.y1.round()}';
+        final k2 = '${e.x2.round()},${e.y2.round()}';
+        if (k1 == negKey || k2 == negKey) {
+          mainReturnWire = e;
+          break;
+        }
+      }
+
+      if (mainReturnWire != null) {
+        final p1 = transform.toScreen(mainReturnWire.x1, mainReturnWire.y1);
+        final p2 = transform.toScreen(mainReturnWire.x2, mainReturnWire.y2);
+        final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+        final active = engine.totalCurrentA > 1e-4;
+        _drawMeterDial(
+          canvas,
+          center: mid,
+          symbol: 'A',
+          reading: '${(engine.totalCurrentA * 1000).toStringAsFixed(1)}mA',
+          ringColor: active ? ManimColors.teal : ManimColors.muted,
+          readingOffset: const Offset(0, 24),
+        );
       }
     }
 
-    if (mainReturnWire != null) {
-      final p1 = transform.toScreen(mainReturnWire.x1, mainReturnWire.y1);
-      final p2 = transform.toScreen(mainReturnWire.x2, mainReturnWire.y2);
-      final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
-      final active = engine.totalCurrentA > 1e-4;
+    if (engine.voltmeters.isEmpty) {
+      final sp1 = transform.toScreen(src.x1, src.y1);
+      final sp2 = transform.toScreen(src.x2, src.y2);
+      final sMid = Offset((sp1.dx + sp2.dx) / 2, (sp1.dy + sp2.dy) / 2);
+      final vCenter = sMid + const Offset(-42, 26);
       _drawMeterDial(
         canvas,
-        center: mid,
-        symbol: 'A',
-        reading: '${(engine.totalCurrentA * 1000).toStringAsFixed(1)}mA',
-        ringColor: active ? ManimColors.teal : ManimColors.muted,
-        readingOffset: const Offset(0, 24),
+        center: vCenter,
+        symbol: 'V',
+        reading: '${engine.totalVoltageV.toStringAsFixed(1)}V',
+        ringColor: ManimColors.gold,
+        readingOffset: const Offset(0, 22),
+        radius: 12.0,
       );
     }
-
-    // 2. Voltmeter (V) alongside the DC voltage source
-    final sp1 = transform.toScreen(src.x1, src.y1);
-    final sp2 = transform.toScreen(src.x2, src.y2);
-    final sMid = Offset((sp1.dx + sp2.dx) / 2, (sp1.dy + sp2.dy) / 2);
-    final vCenter = sMid + const Offset(-42, 26);
-    _drawMeterDial(
-      canvas,
-      center: vCenter,
-      symbol: 'V',
-      reading: '${engine.totalVoltageV.toStringAsFixed(1)}V',
-      ringColor: ManimColors.gold,
-      readingOffset: const Offset(0, 22),
-      radius: 12.0,
-    );
   }
 
   void _drawMeterDial(

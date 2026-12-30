@@ -254,9 +254,14 @@ class MechanicsEngine {
       case 'length':
         return 'L';
       case 'vx':
-      case 'launch_speed':
-      case 'speed_ms':
+      case 'belt_speed':
         return 'v₀';
+      case 'liquid_density':
+        return 'ρ';
+      case 'focal_length':
+        return 'f';
+      case 'force_mag':
+        return 'F';
       case 'height_m':
         return 'h';
       case 'mass_kg':
@@ -348,6 +353,29 @@ class MechanicsEngine {
         // Silence unused warnings while keeping formula check readable
         assert(k > 0 && amp >= 0);
       }
+    } else if (control.property == 'force_mag') {
+      updatedJoints = _scene.joints.map((j) {
+        if (j.id == control.targetId || j.type == 'force') {
+          final curFx = j.anchorA[0];
+          final curFy = j.anchorA[1];
+          final curMag = math.sqrt(curFx * curFx + curFy * curFy);
+          final ux = curMag > 1e-4 ? curFx / curMag : 1.0;
+          final uy = curMag > 1e-4 ? curFy / curMag : 0.0;
+          return PhysicsJoint(
+            id: j.id,
+            type: j.type,
+            bodyA: j.bodyA,
+            bodyB: j.bodyB,
+            anchorA: [ux * newValue, uy * newValue],
+            anchorB: j.anchorB,
+            groundAnchorA: j.groundAnchorA,
+            groundAnchorB: j.groundAnchorB,
+            ratio: newValue > 0 ? newValue : 1.0,
+            length: j.length,
+          );
+        }
+        return j;
+      }).toList();
     } else if (control.property == 'stiffness') {
       updatedJoints = _scene.joints.map((j) {
         if (j.id == control.targetId || j.type == 'spring') {
@@ -435,7 +463,15 @@ class MechanicsEngine {
               vy: newValue * math.sin(rad),
             );
           case 'vx':
+          case 'belt_speed':
             return b.copyWith(vx: newValue);
+          case 'ey':
+            return b.copyWith(vy: newValue);
+          case 'bz':
+          case 'liquid_density':
+            return b.copyWith(angleDeg: newValue);
+          case 'focal_length':
+            return b.copyWith(radius: newValue);
           default:
             return b;
         }
@@ -471,6 +507,29 @@ class MechanicsEngine {
       for (final body in _bodies.values) {
         body.setAwake(true);
       }
+    } else if (control.property == 'force_mag') {
+      updatedJoints = _scene.joints.map((j) {
+        if (j.id == control.targetId || j.type == 'force') {
+          final curFx = j.anchorA[0];
+          final curFy = j.anchorA[1];
+          final curMag = math.sqrt(curFx * curFx + curFy * curFy);
+          final ux = curMag > 1e-4 ? curFx / curMag : 1.0;
+          final uy = curMag > 1e-4 ? curFy / curMag : 0.0;
+          return PhysicsJoint(
+            id: j.id,
+            type: j.type,
+            bodyA: j.bodyA,
+            bodyB: j.bodyB,
+            anchorA: [ux * newValue, uy * newValue],
+            anchorB: j.anchorB,
+            groundAnchorA: j.groundAnchorA,
+            groundAnchorB: j.groundAnchorB,
+            ratio: newValue > 0 ? newValue : 1.0,
+            length: j.length,
+          );
+        }
+        return j;
+      }).toList();
     } else if (control.property == 'stiffness') {
       for (final body in _bodies.values) {
         body.setAwake(true);
@@ -615,11 +674,27 @@ class MechanicsEngine {
       final isFulcrumPolygon =
           spec.shape == 'polygon' &&
           (_scene.category == 'lever' || spec.id.contains('fulcrum'));
+      final isFieldZone = spec.id.startsWith('field_e') ||
+          spec.id.startsWith('field_b') ||
+          spec.id.startsWith('liquid') ||
+          spec.id.startsWith('mirror') ||
+          spec.id.startsWith('lens') ||
+          spec.id.startsWith('light');
+      final isChargedParticle = spec.id.startsWith('particle');
+      final isConveyorBelt = spec.id.startsWith('conveyor');
+      final isArcTrack = spec.id.startsWith('arc_track');
+      final isOpticalObj = spec.id.startsWith('light');
 
       // Ramp polygon vertices already encode slope angle; dynamic block rotates by -angleDeg
-      // to sit parallel to a left-high, right-low wedge.
+      // to sit parallel to a left-high, right-low wedge. Charged particles store signed charge in angleDeg.
       double initialAngleRad = 0.0;
-      if (!isRampPolygon && !isFulcrumPolygon) {
+      if (!isRampPolygon &&
+          !isFulcrumPolygon &&
+          !isChargedParticle &&
+          !isArcTrack &&
+          !spec.id.startsWith('field_b') &&
+          !spec.id.startsWith('liquid') &&
+          !spec.id.startsWith('lens')) {
         if (_scene.category == 'inclined_plane' && bodyType == BodyType.dynamic) {
           initialAngleRad = -spec.angleDeg * math.pi / 180.0;
         } else {
@@ -629,34 +704,66 @@ class MechanicsEngine {
 
       final isZeroDamping = _scene.category == 'pendulum' ||
           _scene.category == 'collision' ||
-          _scene.category == 'projectile';
+          _scene.category == 'projectile' ||
+          isChargedParticle;
       final bodyDef = BodyDef(
         type: bodyType,
         position: Vector2(spec.x, spec.y),
         angle: initialAngleRad,
-        linearVelocity: Vector2(spec.vx, spec.vy),
-        linearDamping: isZeroDamping ? 0.0 : (_scene.category == 'spring' ? 0.015 : 0.01),
+        linearVelocity: (bodyType == BodyType.static || isFieldZone)
+            ? Vector2.zero()
+            : Vector2(spec.vx, spec.vy),
+        linearDamping: isOpticalObj
+            ? 8.0
+            : (isZeroDamping ? 0.0 : (_scene.category == 'spring' ? 0.015 : 0.01)),
         angularDamping: isZeroDamping ? 0.0 : (_scene.category == 'spring' ? 0.2 : 0.02),
         fixedRotation: (_scene.category == 'pulley' ||
                 _scene.category == 'collision' ||
-                _scene.category == 'spring') &&
+                _scene.category == 'spring' ||
+                isChargedParticle ||
+                isOpticalObj) &&
             bodyType == BodyType.dynamic,
       );
 
       final body = _world.createBody(bodyDef);
-      final shape = _buildShape(spec, isRampPolygon, isFulcrumPolygon);
-      final area = _estimateArea(spec);
-      final density = (bodyType == BodyType.dynamic && spec.mass > 0)
-          ? (spec.mass / area)
-          : 0.0;
+      if (isArcTrack) {
+        final r = math.max(0.5, spec.radius);
+        final startRad = spec.width * math.pi / 180.0;
+        final endRad = spec.height * math.pi / 180.0;
+        const segments = 24;
+        for (var i = 0; i < segments; i++) {
+          final a1 = startRad + (endRad - startRad) * (i / segments);
+          final a2 = startRad + (endRad - startRad) * ((i + 1) / segments);
+          final edge = EdgeShape()
+            ..set(
+              Vector2(math.cos(a1) * r, math.sin(a1) * r),
+              Vector2(math.cos(a2) * r, math.sin(a2) * r),
+            );
+          body.createFixture(
+            FixtureDef(
+              edge,
+              friction: spec.friction,
+              restitution: spec.restitution,
+            ),
+          );
+        }
+      } else {
+        final shape = _buildShape(spec, isRampPolygon, isFulcrumPolygon);
+        final area = _estimateArea(spec);
+        final density = (bodyType == BodyType.dynamic && spec.mass > 0)
+            ? (spec.mass / area)
+            : 0.0;
 
-      final fixtureDef = FixtureDef(
-        shape,
-        density: density,
-        friction: spec.friction,
-        restitution: spec.restitution,
-      );
-      body.createFixture(fixtureDef);
+        final fixtureDef = FixtureDef(
+          shape,
+          density: density,
+          // Conveyor belt friction is solved analytically in _applyAtomicForces
+          friction: isConveyorBelt ? 0.0 : spec.friction,
+          restitution: spec.restitution,
+          isSensor: isFieldZone,
+        );
+        body.createFixture(fixtureDef);
+      }
 
       _bodies[spec.id] = body;
       _prevVelocities[spec.id] = Vector2(spec.vx, spec.vy);
@@ -1037,11 +1144,12 @@ class MechanicsEngine {
     final clampedDt = dt.clamp(0.0, 1.0 / 30.0) * timeScale;
     if (clampedDt <= 0) return;
 
-    // Fixed sub-steps for crisp, stable Box2D constraint & Hooke spring solving
+    // Fixed sub-steps for crisp, stable Box2D constraint & atomic primitive force solving
     const subSteps = 4;
     final subDt = clampedDt / subSteps;
     for (var i = 0; i < subSteps; i++) {
       _applySpringForces();
+      _applyAtomicForces(subDt);
       _world.stepDt(subDt);
     }
     elapsedTime += clampedDt;
@@ -1090,7 +1198,7 @@ class MechanicsEngine {
 
   void _applySpringForces() {
     for (final j in _activeJoints) {
-      if (j.type != 'spring') continue;
+      if (j.type != 'spring' && j.type != 'spring_scale') continue;
       final bodyA = _bodies[j.bodyA];
       final bodyB = _bodies[j.bodyB];
       if (bodyA == null || bodyB == null) continue;
@@ -1106,9 +1214,118 @@ class MechanicsEngine {
       final restLen = (j.length != null && j.length! > 0.1) ? j.length! : 1.8;
       final stretch = dist - restLen;
       final relVelAlong = (bodyB.linearVelocity - bodyA.linearVelocity).dot(dir);
-      final damping = _isBackendMotionSpring ? 0.0 : 0.12;
+      final damping = _isBackendMotionSpring
+          ? 0.0
+          : (j.type == 'spring_scale' ? 1.8 : 0.12);
       final forceMag = -k * stretch - damping * relVelAlong;
       bodyB.applyForce(dir * forceMag);
+    }
+  }
+
+  /// Component-driven force solver for atomic primitives:
+  /// - `const_force` (`joint.type == 'force'`)
+  /// - `conveyor_belt` kinetic/static belt friction up to belt speed `vx`
+  /// - `electric_field` (`F = qE`) & `magnetic_field` Lorentz force (`F = q v × B`)
+  void _applyAtomicForces(double subDt) {
+    final g = _scene.world.gravity;
+
+    // 1. Constant external forces (type == 'force')
+    for (final j in _activeJoints) {
+      if (j.type != 'force') continue;
+      final body = _bodies[j.bodyA] ?? _bodies[j.bodyB];
+      if (body == null || body.bodyType != BodyType.dynamic) continue;
+      body.applyForce(Vector2(j.anchorA[0], j.anchorA[1]));
+    }
+
+    // 2. Conveyor belts & electromagnetic field regions
+    for (final envEntry in _specs.entries) {
+      final envId = envEntry.key;
+      final env = envEntry.value;
+
+      if (envId.startsWith('conveyor')) {
+        final beltAngle = env.angleDeg * math.pi / 180.0;
+        final cosA = math.cos(beltAngle);
+        final sinA = math.sin(beltAngle);
+        final uBelt = Vector2(cosA, sinA);
+        final nBelt = Vector2(-sinA, cosA);
+        final halfW = env.width / 2.0;
+        final halfBeltH = env.height / 2.0;
+        final vBelt = env.vx;
+        final mu = env.friction.clamp(0.0, 2.0);
+
+        for (final entry in _bodies.entries) {
+          final b = entry.value;
+          if (b.bodyType != BodyType.dynamic) continue;
+          final spec = _specs[entry.key]!;
+          final halfH = spec.shape == 'circle' ? spec.radius : spec.height / 2.0;
+          final rel = b.position - Vector2(env.x, env.y);
+          final localX = rel.dot(uBelt);
+          final localY = rel.dot(nBelt);
+          final vNormal = b.linearVelocity.dot(nBelt);
+          final onBelt = localX.abs() <= halfW + 0.1 &&
+              ((localY - halfH) - halfBeltH).abs() <= 0.16 &&
+              vNormal.abs() <= 0.55;
+          if (!onBelt) continue;
+
+          final vAlong = b.linearVelocity.dot(uBelt);
+          final dv = vBelt - vAlong;
+          final fMax = mu * b.mass * g * cosA.abs();
+          if (fMax <= 0 || subDt <= 0) continue;
+          final fNeed = b.mass * dv / subDt;
+          final fApply = fNeed.clamp(-fMax, fMax);
+          b.applyForce(uBelt * fApply);
+        }
+      } else if (envId.startsWith('liquid')) {
+        final rho = env.angleDeg > 0.05 ? env.angleDeg : 4.0;
+        final drag = env.friction > 0.0 ? env.friction : 1.2;
+        final waterTop = env.y + env.height / 2.0;
+        final waterBot = env.y - env.height / 2.0;
+        final leftX = env.x - env.width / 2.0;
+        final rightX = env.x + env.width / 2.0;
+
+        for (final entry in _bodies.entries) {
+          final b = entry.value;
+          if (b.bodyType != BodyType.dynamic) continue;
+          if (entry.key.startsWith('light')) continue;
+          final spec = _specs[entry.key]!;
+          if (b.position.x < leftX || b.position.x > rightX) continue;
+          final halfH = spec.shape == 'circle' ? spec.radius : spec.height / 2.0;
+          final overlapY = math.max(
+            0.0,
+            math.min(b.position.y + halfH, waterTop) -
+                math.max(b.position.y - halfH, waterBot),
+          );
+          if (overlapY <= 0.0) continue;
+          final frac = (overlapY / math.max(0.05, 2.0 * halfH)).clamp(0.0, 1.0);
+          final area = _estimateArea(spec);
+          final fBuoy = rho * area * frac * g;
+          b.applyForce(Vector2(0.0, fBuoy));
+          // Gentle viscous fluid damping so floating objects settle cleanly
+          b.applyForce(-b.linearVelocity * (drag * frac * b.mass));
+        }
+      } else if (envId.startsWith('field_e') || envId.startsWith('field_b')) {
+        final halfW = env.width / 2.0;
+        final halfH = env.height / 2.0;
+        for (final entry in _bodies.entries) {
+          if (!entry.key.startsWith('particle')) continue;
+          final b = entry.value;
+          if (b.bodyType != BodyType.dynamic) continue;
+          final p = b.position;
+          if ((p.x - env.x).abs() > halfW || (p.y - env.y).abs() > halfH) {
+            continue;
+          }
+          final spec = _specs[entry.key]!;
+          final q = spec.angleDeg != 0.0 ? spec.angleDeg : 1.0;
+          if (envId.startsWith('field_e')) {
+            b.applyForce(Vector2(q * env.vx, q * env.vy));
+          } else {
+            // F = q (v × B), B = (0, 0, bz) -> (q * vy * bz, -q * vx * bz)
+            final bz = env.angleDeg;
+            final v = b.linearVelocity;
+            b.applyForce(Vector2(q * v.y * bz, -q * v.x * bz));
+          }
+        }
+      }
     }
   }
 
@@ -1643,9 +1860,189 @@ class MechanicsEngine {
           ],
         );
 
+      case 'composite':
+        return _computeCompositeForceDecomposition(body, spec, m, g);
+
       default:
         return null;
     }
+  }
+
+  /// Component-driven force decomposition for arbitrary composite atomic scenes.
+  ForceDecomposition? _computeCompositeForceDecomposition(
+    Body body,
+    PhysicsBody spec,
+    double m,
+    double g,
+  ) {
+    Vector2? axisA;
+    Vector2? axisB;
+    String? axisALabel;
+    String? axisBLabel;
+    double? angleRad;
+    final reactions = <ForceVectorSpec>[];
+
+    // 1. If body sits near a static ramp polygon, add orthogonal gravity decomposition + N + f
+    final ramp = _firstOrNull(
+      _scene.bodies.where(
+        (b) => b.bodyType == 'static' && b.shape == 'polygon' && b.id.contains('ramp'),
+      ),
+    );
+    if (ramp != null && g > 0.05) {
+      final geom = _computeRampGeometry(ramp);
+      final rampLeft = ramp.x - geom.width / 2.0;
+      final rampRight = ramp.x + geom.width / 2.0;
+      if (body.position.x >= rampLeft - 0.15 &&
+          body.position.x <= rampRight + 0.3 &&
+          body.position.y >= ramp.y + 0.12) {
+        final theta = geom.thetaRad;
+        final uSlope = Vector2(math.cos(theta), -math.sin(theta));
+        final nUp = Vector2(math.sin(theta), math.cos(theta));
+        final gParMag = m * g * math.sin(theta);
+        final gPerpMag = m * g * math.cos(theta);
+        axisA = uSlope * gParMag;
+        axisB = -nUp * gPerpMag;
+        axisALabel = 'G∥';
+        axisBLabel = 'G⊥';
+        angleRad = theta;
+        reactions.add(
+          ForceVectorSpec(symbol: 'N', force: nUp * gPerpMag, kind: 'normal'),
+        );
+        final mu = spec.friction.clamp(0.0, 2.0);
+        if (mu > 0.01) {
+          final vAlong = body.linearVelocity.dot(uSlope);
+          final maxF = mu * gPerpMag;
+          final fVec = vAlong > 0.05
+              ? -uSlope * maxF
+              : (vAlong < -0.05 ? uSlope * maxF : -uSlope * math.min(gParMag, maxF));
+          if (fVec.length > 0.08) {
+            reactions.add(
+              ForceVectorSpec(symbol: 'f', force: fVec, kind: 'friction'),
+            );
+          }
+        }
+      }
+    }
+
+    // 2. Attached spring / spring_scale & constant external forces
+    for (final j in _activeJoints) {
+      if ((j.type == 'spring' || j.type == 'spring_scale') && j.bodyB == spec.id) {
+        final anchorBody = _bodies[j.bodyA];
+        if (anchorBody == null) continue;
+        final pA = anchorBody.worldPoint(Vector2(j.anchorA[0], j.anchorA[1]));
+        final pB = body.worldPoint(Vector2(j.anchorB[0], j.anchorB[1]));
+        final delta = pB - pA;
+        final dist = delta.length;
+        if (dist > 1e-4) {
+          final k = j.ratio > 0 ? j.ratio : 25.0;
+          final restLen = (j.length != null && j.length! > 0.1) ? j.length! : 1.8;
+          final elastic = (delta / dist) * (-k * (dist - restLen));
+          if (elastic.length > 0.1) {
+            reactions.add(
+              ForceVectorSpec(
+                symbol: j.type == 'spring_scale' ? 'F_拉' : 'F_弹',
+                force: elastic,
+                kind: 'tension',
+              ),
+            );
+          }
+        }
+      } else if (j.type == 'force' && (j.bodyA == spec.id || j.bodyB == spec.id)) {
+        final fExt = Vector2(j.anchorA[0], j.anchorA[1]);
+        if (fExt.length > 0.05) {
+          reactions.add(
+            ForceVectorSpec(symbol: 'F_外', force: fExt, kind: 'friction'),
+          );
+        }
+      }
+    }
+
+    // 3. Conveyor kinetic friction, liquid buoyancy, & electromagnetic field forces
+    for (final envEntry in _specs.entries) {
+      final envId = envEntry.key;
+      final env = envEntry.value;
+      if (envId.startsWith('conveyor') && g > 0.05) {
+        final beltAngle = env.angleDeg * math.pi / 180.0;
+        final uBelt = Vector2(math.cos(beltAngle), math.sin(beltAngle));
+        final nBelt = Vector2(-math.sin(beltAngle), math.cos(beltAngle));
+        final halfH = spec.shape == 'circle' ? spec.radius : spec.height / 2.0;
+        final rel = body.position - Vector2(env.x, env.y);
+        final onBelt = rel.dot(uBelt).abs() <= env.width / 2.0 + 0.1 &&
+            ((rel.dot(nBelt) - halfH) - env.height / 2.0).abs() <= 0.16;
+        if (onBelt) {
+          final dv = env.vx - body.linearVelocity.dot(uBelt);
+          if (dv.abs() > 0.08 && env.friction > 0.01) {
+            final fMag = env.friction * m * g * math.cos(beltAngle).abs();
+            reactions.add(
+              ForceVectorSpec(
+                symbol: 'f',
+                force: uBelt * (dv >= 0 ? fMag : -fMag),
+                kind: 'friction',
+              ),
+            );
+          }
+        }
+      } else if (envId.startsWith('liquid') && g > 0.05 && !spec.id.startsWith('light')) {
+        final halfH = spec.shape == 'circle' ? spec.radius : spec.height / 2.0;
+        final waterTop = env.y + env.height / 2.0;
+        final waterBot = env.y - env.height / 2.0;
+        if ((body.position.x - env.x).abs() <= env.width / 2.0) {
+          final overlapY = math.max(
+            0.0,
+            math.min(body.position.y + halfH, waterTop) -
+                math.max(body.position.y - halfH, waterBot),
+          );
+          if (overlapY > 0.0) {
+            final frac = (overlapY / math.max(0.05, 2.0 * halfH)).clamp(0.0, 1.0);
+            final rho = env.angleDeg > 0.05 ? env.angleDeg : 4.0;
+            final fBuoy = rho * _estimateArea(spec) * frac * g;
+            if (fBuoy > 0.1) {
+              reactions.add(
+                ForceVectorSpec(
+                  symbol: 'F_浮',
+                  force: Vector2(0.0, fBuoy),
+                  kind: 'normal',
+                ),
+              );
+            }
+          }
+        }
+      } else if (spec.id.startsWith('particle') &&
+          (envId.startsWith('field_e') || envId.startsWith('field_b'))) {
+        final inside = (body.position.x - env.x).abs() <= env.width / 2.0 &&
+            (body.position.y - env.y).abs() <= env.height / 2.0;
+        if (!inside) continue;
+        final q = spec.angleDeg != 0.0 ? spec.angleDeg : 1.0;
+        if (envId.startsWith('field_e')) {
+          reactions.add(
+            ForceVectorSpec(
+              symbol: 'F_电',
+              force: Vector2(q * env.vx, q * env.vy),
+              kind: 'tension',
+            ),
+          );
+        } else {
+          final bz = env.angleDeg;
+          final v = body.linearVelocity;
+          final fLor = Vector2(q * v.y * bz, -q * v.x * bz);
+          if (fLor.length > 0.05) {
+            reactions.add(
+              ForceVectorSpec(symbol: 'F_洛', force: fLor, kind: 'tension'),
+            );
+          }
+        }
+      }
+    }
+
+    final decomp = ForceDecomposition(
+      axisA: axisA,
+      axisB: axisB,
+      axisALabel: axisALabel,
+      axisBLabel: axisBLabel,
+      angleRad: angleRad,
+      reactionForces: reactions,
+    );
+    return decomp.isNotEmpty ? decomp : null;
   }
 
   /// Analytical parabola guide points for the projectile scenario.
@@ -1845,6 +2242,88 @@ class MechanicsEngine {
         final period = 2.0 * math.pi * math.sqrt(osc.mass / k);
         final eqStretch = g > 0 ? (osc.mass * g / k) : 0.0;
         return '理论周期 T = ${period.toStringAsFixed(2)} s · 平衡伸长 Δx = ${eqStretch.toStringAsFixed(2)} m';
+      case 'composite':
+        final conveyor = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('conveyor')),
+        );
+        if (conveyor != null && g > 0.05 && conveyor.friction > 0) {
+          final a = conveyor.friction * g;
+          final tCo = conveyor.vx.abs() / a;
+          return '传送带 v_带=${conveyor.vx.toStringAsFixed(1)} m/s · 加速 a=${a.toStringAsFixed(2)} m/s² · 共速 t=${tCo.toStringAsFixed(2)} s';
+        }
+        final bField = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('field_b')),
+        );
+        final eField = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('field_e')),
+        );
+        final particle = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('particle')),
+        );
+        if (bField != null &&
+            eField != null &&
+            particle != null &&
+            bField.angleDeg.abs() > 1e-4) {
+          final vSel = eField.vy.abs() / bField.angleDeg.abs();
+          return '速度选择器 · 平衡速度 v = E/B = ${vSel.toStringAsFixed(2)} m/s';
+        }
+        if (bField != null && particle != null && bField.angleDeg.abs() > 1e-4) {
+          final q = (particle.angleDeg != 0 ? particle.angleDeg : 1.0).abs();
+          final v0 = math.sqrt(particle.vx * particle.vx + particle.vy * particle.vy);
+          final bAbs = bField.angleDeg.abs();
+          final radius = particle.mass * v0 / (q * bAbs);
+          final period = 2.0 * math.pi * particle.mass / (q * bAbs);
+          return '洛伦兹圆周半径 R = ${radius.toStringAsFixed(2)} m · 周期 T = ${period.toStringAsFixed(2)} s';
+        }
+        if (eField != null && particle != null) {
+          final q = particle.angleDeg != 0 ? particle.angleDeg : 1.0;
+          final ay = (q * eField.vy / math.max(0.01, particle.mass)).abs();
+          return '匀强偏转电场 · 竖直加速度 a_y = |qE|/m = ${ay.toStringAsFixed(2)} m/s²';
+        }
+        final liquid = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('liquid')),
+        );
+        if (liquid != null && g > 0.05) {
+          final rho = liquid.angleDeg > 0.05 ? liquid.angleDeg : 4.0;
+          return '阿基米德浮力实验 · 液体密度参数 ρ=${rho.toStringAsFixed(1)} · F_浮 = ρ·V_排·g';
+        }
+        final lens = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('lens')),
+        );
+        final light = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('light')),
+        );
+        if (lens != null && light != null) {
+          final f = math.max(0.4, lens.radius);
+          final lightBody = _bodies[light.id];
+          final u = ((lens.x - (lightBody?.position.x ?? light.x))).abs();
+          if ((u - f).abs() < 0.08) {
+            return '凸透镜成像 (f=${f.toStringAsFixed(1)}m) · 物距 u≈f，折射光线平行不成像';
+          }
+          final v = (u * f) / (u - f);
+          final kind = v > 0 ? '倒立实像' : '正立放大虚像';
+          return '凸透镜成像 (f=${f.toStringAsFixed(1)}m) · 物距 u=${u.toStringAsFixed(2)}m · 像距 v=${v.abs().toStringAsFixed(2)}m ($kind)';
+        }
+        final mirror = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('mirror')),
+        );
+        if (mirror != null) {
+          return '平面镜反射 · 入射角 θ_i = 反射角 θ_r（支持拖动光源实时观察光路）';
+        }
+        final arcBody = _firstOrNull(
+          _scene.bodies.where((b) => b.id.startsWith('arc_track')),
+        );
+        if (arcBody != null && g > 0.05) {
+          final vBot = math.sqrt(2.0 * g * arcBody.radius);
+          return '1/4 圆弧光滑轨道 (R=${arcBody.radius.toStringAsFixed(1)}m) · 最低点理论速率 v = √(2gR) = ${vBot.toStringAsFixed(2)} m/s';
+        }
+        final rampBody = _firstOrNull(
+          _scene.bodies.where((b) => b.id.contains('ramp')),
+        );
+        if (rampBody != null) {
+          return '组合模型 · 斜面倾角 θ = ${rampBody.angleDeg.toStringAsFixed(0)}° · 构件数 ${_scene.bodies.length}';
+        }
+        return '原子构件组合仿真 · 构件数 ${_scene.bodies.length} · 约束数 ${_scene.joints.length}';
       default:
         return null;
     }
